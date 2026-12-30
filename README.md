@@ -89,13 +89,18 @@ over it.
 
 **Host allowlist (important):** the service rejects requests whose `Host`/`Origin`
 headers don't match an allowlisted host — DNS-rebinding protection. The default
-is loopback-only, which is right for local use. For a LAN deployment, add the
+is loopback-only, which is right for local use. For a LAN deployment, **add** the
 address clients actually use, in **both** bare and `host:*` form (MCP clients
 send `Host` with and without the port):
 
 ```toml
 allowed_hosts = ["192.168.1.50", "192.168.1.50:*"]
 ```
+
+Configured hosts are added on top of loopback, which is always allowed (the
+container healthcheck, `bin/mem` and `scripts/selfcheck.py` call it). That
+doesn't weaken the protection: a browser can never forge a loopback `Host`
+against a remote address.
 
 ### API key (optional)
 
@@ -188,7 +193,7 @@ service from the compose file.
 
 ```bash
 uv sync
-uv run pytest        # 59 tests
+uv run pytest        # 61 tests
 ```
 
 ## License

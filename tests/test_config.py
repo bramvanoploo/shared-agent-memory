@@ -59,3 +59,30 @@ def test_invalid_config_value_exits(tmp_path, monkeypatch):
     monkeypatch.setenv("MEMORY_CONFIG", str(cfg))
     with pytest.raises(SystemExit):
         service._setting(service._load_config(), "MEMORY_PORT", "port", int, 8787)
+
+
+def test_allowed_hosts_env_adds_to_loopback(monkeypatch):
+    """MEMORY_ALLOWED_HOSTS adds hosts, it does not replace the loopback
+    default: the container healthcheck, bin/mem and selfcheck all call
+    127.0.0.1/localhost."""
+    from memstore import service
+
+    monkeypatch.setenv("MEMORY_ALLOWED_HOSTS", "10.0.0.200,10.0.0.200:*")
+    hosts = service._allowed_hosts({})
+    assert "10.0.0.200" in hosts and "10.0.0.200:*" in hosts
+    assert "127.0.0.1" in hosts and "localhost" in hosts
+    # The TOML path merges the same way.
+    monkeypatch.delenv("MEMORY_ALLOWED_HOSTS")
+    hosts = service._allowed_hosts({"allowed_hosts": ["10.0.0.200"]})
+    assert "10.0.0.200" in hosts and "127.0.0.1" in hosts
+
+
+def test_lan_allowlist_still_passes_local_healthcheck(store, monkeypatch):
+    """With a compose-style LAN-only MEMORY_ALLOWED_HOSTS, the healthcheck's
+    Host: localhost must not get a 421; a stranger host still does."""
+    from memstore import service
+
+    monkeypatch.setenv("MEMORY_ALLOWED_HOSTS", "10.0.0.200,10.0.0.200:*")
+    app = service.create_app(store, allowed_hosts=service._allowed_hosts({}))
+    assert TestClient(app, base_url="http://localhost:8787").get("/health").status_code == 200
+    assert TestClient(app, base_url="http://evil.example.com").get("/health").status_code == 421

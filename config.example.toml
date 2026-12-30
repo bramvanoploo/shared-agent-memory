@@ -32,7 +32,8 @@ port = 8787
 # Host/Origin allowlist for DNS-rebinding protection. The default is loopback
 # only, which is correct for local use. For a LAN deployment add the address
 # clients actually use — both the bare host and the `host:*` form, because MCP
-# clients send Host with and without the port.
+# clients send Host with and without the port. Loopback entries are always
+# kept; this list adds to them (healthcheck + local CLI call localhost).
 #   allowed_hosts = ["192.168.1.50", "192.168.1.50:*"]
 # Equivalent env var (comma-separated): MEMORY_ALLOWED_HOSTS=192.168.1.50,192.168.1.50:*
 

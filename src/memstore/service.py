@@ -71,6 +71,20 @@ def _setting(cfg: dict, env_name: str, key: str, cast, default):
         raise SystemExit(f"invalid value for {env_name}/{key}: {raw!r} ({e})")
 
 
+def _allowed_hosts(cfg: dict) -> list[str]:
+    """Deployment allowlist: configured hosts (env wins over TOML) with the
+    loopback defaults always kept. The container healthcheck, bin/mem and
+    selfcheck all call localhost/127.0.0.1, and a browser can never forge a
+    loopback Host against a remote address — so this doesn't weaken the
+    DNS-rebinding protection the list exists for."""
+    hosts_env = os.environ.get("MEMORY_ALLOWED_HOSTS")
+    if hosts_env is not None:
+        hosts = [h.strip() for h in hosts_env.split(",") if h.strip()]
+    else:
+        hosts = list(cfg.get("allowed_hosts") or [])
+    return hosts + [h for h in _DEFAULT_ALLOWED_HOSTS if h not in hosts]
+
+
 class _TransportSecurity:
     """Apply the SDK's transport security (Host/Origin allowlist + POST
     Content-Type check) to the whole app. The SDK only runs these checks
@@ -424,11 +438,7 @@ def main() -> None:
     )
     dim = _setting(cfg, "EMBED_DIM", "embed_dim", int, 1024)
     port = _setting(cfg, "MEMORY_PORT", "port", int, 8787)
-    hosts_env = os.environ.get("MEMORY_ALLOWED_HOSTS")
-    if hosts_env is not None:
-        allowed_hosts = [h.strip() for h in hosts_env.split(",") if h.strip()]
-    else:
-        allowed_hosts = cfg.get("allowed_hosts") or _DEFAULT_ALLOWED_HOSTS
+    allowed_hosts = _allowed_hosts(cfg)
     store = build_store(db_path, dim=dim, base_url=embed_url, model=embed_model)
     # Fail fast on embedder misconfiguration: probe the real dimension once at
     # startup instead of discovering it on the first write/recall.

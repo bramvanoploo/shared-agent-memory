@@ -56,10 +56,9 @@ services:
     volumes:
       - ./data:/data
     environment:
-      # LAN clients reach the service via this host's address; the built-in
-      # allowlist is loopback only. List the bare host and the host:* form.
-      MEMORY_ALLOWED_HOSTS: localhost,localhost:*
-      # MEMORY_ALLOWED_HOSTS: 192.168.1.50,192.168.1.50:*   # <- your server
+      # Host allowlist: loopback is always allowed (healthcheck + local CLI).
+      # Add the address your clients use, bare + host:* form:
+      # MEMORY_ALLOWED_HOSTS: 192.168.1.50,192.168.1.50:*
       EMBED_URL: http://memory-embed:8080
       EMBED_MODEL: qwen3-embedding-0.6b
       # Optional: require `Authorization: Bearer <key>` on every request

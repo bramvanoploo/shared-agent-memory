@@ -61,7 +61,8 @@ services:
       - ./data:/data
     environment:
       # LAN clients reach the service via this host's address; add it to the
-      # Host allowlist (bare + :port form). Adjust to your deployment address.
+      # Host allowlist (bare + :port form). Loopback stays allowed automatically
+      # for the healthcheck and local CLI. Adjust to your deployment address.
       MEMORY_ALLOWED_HOSTS: 10.0.0.200,10.0.0.200:*
       EMBED_URL: http://memory-embed:8080
       EMBED_MODEL: qwen3-embedding-0.6b
