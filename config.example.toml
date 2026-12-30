@@ -27,9 +27,10 @@ embed_model = "qwen3-embedding-0.6b"
 embed_dim = 1024
 
 # Optional mirror directory. When set, every entry is mirrored to
-# memory-md/<kind>/<id>-<slug>.md and/or memory-json/<kind>/<id>-<slug>.json
-# inside it, regenerated after every write and once at startup. One-way: the
-# mirror files are derived artifacts; edits to them are not imported back.
+# memory-<fmt>/<kind>/<slug>.<fmt> (fmt = md, json, or both), one file per
+# (kind, slug) with same-slug entries merged into it, regenerated after every
+# write and once at startup. One-way: the mirror files are derived artifacts;
+# edits to them are not imported back.
 # Default: none (no mirror)
 # Equivalent env vars: MEMORY_MIRROR_DIR=/data/memory, MEMORY_MIRROR_FORMAT=both
 # mirror_dir = "/data/memory"
