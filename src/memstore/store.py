@@ -68,6 +68,32 @@ def _normalize_since(since) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def _entry_md(row) -> str:
+    """One mirror file's text for a single entries-table row."""
+    (
+        entry_id,
+        kind,
+        claim,
+        rationale,
+        status,
+        supersedes_id,
+        tags_json,
+        source_agent,
+        created_at,
+    ) = row
+    lines = [f"#{entry_id} {kind} — {status}", "", claim, ""]
+    if rationale:
+        lines.append(f"rationale: {rationale}")
+    tags = json.loads(tags_json)
+    if tags:
+        lines.append(f"tags: {', '.join(tags)}")
+    if supersedes_id:
+        lines.append(f"supersedes: #{supersedes_id}")
+    lines.append(f"created: {created_at[:10]}")
+    lines.append(f"source: {source_agent or 'unknown'}")
+    return "\n".join(lines) + "\n"
+
+
 class EmbeddingDimensionError(Exception):
     """Raised when an embedding's length does not match the configured dim."""
 
@@ -93,12 +119,26 @@ class Store:
             self._mirror()  # catch-up: a mode switch syncs on restart
 
     def _mirror(self) -> None:
-        """Regenerate the markdown mirror; no-op when md_dir is unset."""
+        """Regenerate the per-entry markdown mirror; no-op when md_dir is unset.
+        Files are NNNNNN.md (zero-padded entry id); stale ones are removed."""
         if self.md_dir is None:
             return
-        tmp = self.md_dir / "memory.md.tmp"
-        tmp.write_text(self.export_markdown_text(), encoding="utf-8")
-        tmp.replace(self.md_dir / "memory.md")
+        with self._lock:
+            rows = self.db.execute(
+                "SELECT id, kind, claim, rationale, status, supersedes_id, tags,"
+                " source_agent, created_at FROM entries ORDER BY id"
+            ).fetchall()
+        wanted = set()
+        for row in rows:
+            name = f"{row[0]:06d}.md"
+            wanted.add(name)
+            tmp = self.md_dir / f"{name}.tmp"
+            tmp.write_text(_entry_md(row), encoding="utf-8")
+            tmp.replace(self.md_dir / name)
+        for path in self.md_dir.glob("[0-9]*.md"):
+            if path.name not in wanted:
+                path.unlink()
+        (self.md_dir / "memory.md").unlink(missing_ok=True)  # legacy single file
 
     def _create_schema(self):
         with self.db:

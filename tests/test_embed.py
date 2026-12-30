@@ -146,7 +146,8 @@ def test_build_store_md_dir_passthrough(tmp_path, stub_url):
     md = tmp_path / "md"
     s = build_store(tmp_path / "x.db", dim=2, base_url=stub_url, md_dir=md)
     try:
-        assert "Memory export" in (md / "memory.md").read_text()
+        s.remember("hi")
+        assert "hi" in (md / "000001.md").read_text()
     finally:
         s.close()
 

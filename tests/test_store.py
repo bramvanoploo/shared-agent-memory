@@ -220,11 +220,11 @@ def test_md_mirror_written_and_updated_on_writes(tmp_path):
     s = Store(tmp_path / "m.db", lambda t: [0.1] * 8, dim=8, md_dir=md)
     try:
         a = s.remember("Alpha claim.")
-        assert "Alpha claim." in (md / "memory.md").read_text()
+        assert "Alpha claim." in (md / "000001.md").read_text()
         s.revise(a["id"], status="superseded")
-        assert "(superseded" in (md / "memory.md").read_text()
+        assert "superseded" in (md / "000001.md").read_text()
         s.forget(a["id"])
-        assert "Alpha claim." not in (md / "memory.md").read_text()
+        assert not (md / "000001.md").exists()
     finally:
         s.close()
 
@@ -236,9 +236,16 @@ def test_md_mirror_catches_up_on_startup(tmp_path):
     s.remember("Persisted claim.")
     s.close()
     md = tmp_path / "md2"
+    md.mkdir()
+    (md / "000099.md").write_text("stale")
+    (md / "memory.md").write_text("legacy")
+    (md / "notes.md").write_text("keep me")
     s2 = Store(tmp_path / "c.db", lambda t: [0.1] * 8, dim=8, md_dir=md)
     try:
-        assert "Persisted claim." in (md / "memory.md").read_text()
+        assert "Persisted claim." in (md / "000001.md").read_text()
+        assert not (md / "000099.md").exists()  # stale entry file removed
+        assert not (md / "memory.md").exists()  # legacy single-file removed
+        assert (md / "notes.md").read_text() == "keep me"  # untouched
     finally:
         s2.close()
 

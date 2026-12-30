@@ -189,9 +189,10 @@ over it.
 | Config path    | —               | `MEMORY_CONFIG`       | `/config/config.toml`    |
 
 Setting `MEMORY_MD_DIR` keeps SQLite as the source of truth and additionally
-writes a `memory.md` mirror into that directory after every write (and once at
-startup, so switching modes catches up). The mirror is one-way: edits to the
-md file are not imported back.
+mirrors every entry to its own `NNNNNN.md` file (zero-padded entry id) in that
+directory, regenerated after every write and once at startup, so switching
+modes catches up. The mirror is one-way: edits to the md files are not
+imported back.
 
 **Host allowlist (important):** the service rejects requests whose `Host`/`Origin`
 headers don't match an allowlisted host — DNS-rebinding protection. The default
