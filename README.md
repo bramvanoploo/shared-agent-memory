@@ -23,6 +23,9 @@ SQLite store, served over MCP and a small REST API.
   instead of drifting into contradictions.
 - **Self-hosted, LAN-first.** No cloud, no telemetry. Embeddings are computed
   by your own embedder.
+- **No multi-user support.** No accounts, per-user isolation, or per-user
+  permissions — one shared store for all your agents, with an optional single
+  global API key. Not a service for untrusted users.
 
 ## How it works, in one example
 
