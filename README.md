@@ -210,7 +210,9 @@ devices:
   - "/dev/dri"
 ```
 
-Notes: the service is backend-agnostic (`EMBED_URL` is plain HTTP) and vectors
+Notes: the service image is published for `linux/amd64` and `linux/arm64`
+(the arm64 embedder runs CPU-only — no GPU passthrough on most arm64 setups).
+The service is backend-agnostic (`EMBED_URL` is plain HTTP) and vectors
 from the same GGUF model stay valid across backends — switching hardware needs
 **no re-embed**. llama.cpp does not CI-test its GPU images beyond building
 them. You can also run the embedder elsewhere entirely (llama-swap, Ollama, …)
