@@ -297,8 +297,26 @@ runs [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server
 llama-swap or Ollama instance), in which case drop the `memory-embed` service
 from the compose file.
 
-> If you run on older NVIDIA cards (Pascal/sm_61), use the CUDA 12 `server-cuda`
-> image tag — the `cuda13` tags drop Pascal support.
+### GPU vendors
+
+The bundled embedder image is vendor-specific: llama.cpp publishes one image per
+GPU stack, and the base `server` image is CPU-only. Pick the variant that matches
+your hardware, then expose the hardware to the container:
+
+| Hardware | Image tag | Expose to the container |
+|----------|-----------|-------------------------|
+| NVIDIA, modern (Turing/sm_75+) | `server-cuda13` | `deploy:` block, `driver: nvidia`, `device_ids` (see below) |
+| NVIDIA, older (Pascal sm_61 / Volta sm_70) | `server-cuda` (CUDA 12) | same — the cuda13 tags drop these cards |
+| AMD | `server-rocm` | `devices: ["/dev/kfd", "/dev/dri"]` |
+| Intel | `server-intel` | `devices: ["/dev/dri"]` |
+| Any vendor (fallback) | `server-vulkan` | `devices: ["/dev/dri"]` |
+| No GPU | `server` (CPU) | nothing |
+
+GPU variants also need `-ngl 99` back in the command (offload layers to the
+GPU); the base image runs without it. The service itself is backend-agnostic:
+`EMBED_URL` is plain HTTP, and vectors from the same GGUF model stay valid across
+backends — no re-embed when you switch. llama.cpp does not CI-test its GPU
+images beyond building them.
 
 ### Pinning a GPU (optional)
 
