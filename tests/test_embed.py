@@ -147,7 +147,7 @@ def test_build_store_md_dir_passthrough(tmp_path, stub_url):
     s = build_store(tmp_path / "x.db", dim=2, base_url=stub_url, mirror_dir=mir)
     try:
         s.remember("hi")
-        assert "hi" in (mir / "memory-md" / "decision" / "000001-hi.md").read_text()
+        assert "hi" in (mir / "memory-md" / "decision" / "hi.md").read_text()
     finally:
         s.close()
 

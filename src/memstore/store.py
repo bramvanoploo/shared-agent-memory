@@ -180,18 +180,22 @@ class Store:
                 shutil.rmtree(root, ignore_errors=True)
                 continue
             render = _entry_md if fmt == "md" else _entry_json
+            counts: dict[tuple[str, str], int] = {}
             wanted = set()
             for row in rows:
                 subdir = _slug(row[1]) or "misc"
-                slug = _slug(row[2])
-                name = f"{row[0]:06d}" + (f"-{slug}" if slug else "") + f".{fmt}"
+                slug = _slug(row[2]) or str(row[0])
+                key = (subdir, slug)
+                counts[key] = counts.get(key, 0) + 1
+                n = counts[key]
+                name = f"{slug}.{fmt}" if n == 1 else f"{slug}-{n}.{fmt}"
                 wanted.add(f"{subdir}/{name}")
                 kind_dir = root / subdir
                 kind_dir.mkdir(parents=True, exist_ok=True)
                 tmp = kind_dir / f"{name}.tmp"
                 tmp.write_text(render(row), encoding="utf-8")
                 tmp.replace(kind_dir / name)
-            for path in root.rglob(f"[0-9]*.{fmt}"):
+            for path in root.rglob(f"*.{fmt}"):
                 if path.relative_to(root).as_posix() not in wanted:
                     path.unlink()
         (self.mirror_dir / "memory.md").unlink(missing_ok=True)  # legacy single file

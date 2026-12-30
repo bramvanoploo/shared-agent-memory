@@ -213,14 +213,32 @@ def test_recall_skips_embedder_when_nothing_to_search(tmp_path):
         s.close()
 
 
-def test_md_mirror_written_and_updated_on_writes(tmp_path):
+def test_mirror_duplicate_slugs_get_suffixes(tmp_path):
+    from memstore.store import Store
+
+    mir = tmp_path / "dup"
+    s = Store(tmp_path / "d.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
+    try:
+        s.remember("Alpha claim.")
+        s.remember("Alpha claim!")  # same slug, different claim text
+        base = mir / "memory-md" / "decision"
+        assert (base / "alpha-claim.md").exists()
+        assert (base / "alpha-claim-2.md").exists()
+        s.forget(1)  # forget the plain one -> duplicate promotes
+        assert (base / "alpha-claim.md").exists()
+        assert not (base / "alpha-claim-2.md").exists()
+    finally:
+        s.close()
+
+
+def test_mirror_written_and_updated_on_writes(tmp_path):
     from memstore.store import Store
 
     mir = tmp_path / "mir"
     s = Store(tmp_path / "m.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
     try:
         a = s.remember("Alpha claim.")
-        f = mir / "memory-md" / "decision" / "000001-alpha-claim.md"
+        f = mir / "memory-md" / "decision" / "alpha-claim.md"
         assert "Alpha claim." in f.read_text()
         s.revise(a["id"], status="superseded")
         assert "superseded" in f.read_text()
@@ -244,7 +262,7 @@ def test_md_mirror_catches_up_on_startup(tmp_path):
     s2 = Store(tmp_path / "c.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
     try:
         assert "Persisted claim." in (
-            mir / "memory-md" / "decision" / "000001-persisted-claim.md"
+            mir / "memory-md" / "decision" / "persisted-claim.md"
         ).read_text()
         assert not (mir / "memory-md" / "000099.md").exists()  # stale top removed
         assert not (mir / "memory-md" / "decision" / "000098.md").exists()
@@ -268,7 +286,7 @@ def test_mirror_json_format(tmp_path):
     )
     try:
         s.remember("Alpha claim.", tags=["x"])
-        f = mir / "memory-json" / "decision" / "000001-alpha-claim.json"
+        f = mir / "memory-json" / "decision" / "alpha-claim.json"
         data = json.loads(f.read_text())
         assert data["claim"] == "Alpha claim."
         assert data["tags"] == ["x"]
@@ -290,8 +308,8 @@ def test_mirror_both_writes_two_trees(tmp_path):
     )
     try:
         s.remember("Alpha claim.")
-        assert (mir / "memory-md" / "decision" / "000001-alpha-claim.md").exists()
-        assert (mir / "memory-json" / "decision" / "000001-alpha-claim.json").exists()
+        assert (mir / "memory-md" / "decision" / "alpha-claim.md").exists()
+        assert (mir / "memory-json" / "decision" / "alpha-claim.json").exists()
     finally:
         s.close()
 
@@ -317,7 +335,7 @@ def test_mirror_format_switch_cleans_other_tree(tmp_path):
         mirror_format="md",
     )
     try:
-        assert (mir / "memory-md" / "decision" / "000001-alpha-claim.md").exists()
+        assert (mir / "memory-md" / "decision" / "alpha-claim.md").exists()
         assert not (mir / "memory-json").exists()  # unused tree removed on switch
     finally:
         s2.close()

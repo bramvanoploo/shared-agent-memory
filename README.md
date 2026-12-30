@@ -190,11 +190,13 @@ over it.
 | Config path    | —               | `MEMORY_CONFIG`       | `/config/config.toml`    |
 
 Setting `MEMORY_MIRROR_DIR` keeps SQLite as the source of truth and additionally
-mirrors every entry to `memory-md/<kind>/<id>-<slug>.md` and/or
-`memory-json/<kind>/<id>-<slug>.json` (chosen by `MEMORY_MIRROR_FORMAT`:
+mirrors every entry to `memory-md/<kind>/<slug>.md` and/or
+`memory-json/<kind>/<slug>.json` (chosen by `MEMORY_MIRROR_FORMAT`:
 `md`, `json`, or `both`) in that directory, regenerated after every write and
-once at startup, so switching modes catches up. The mirror is one-way: edits
-to the mirror files are not imported back.
+once at startup, so switching modes catches up. Duplicate slugs get a `-2`,
+`-3`, … suffix (first entry keeps the plain slug); the entry id lives in the
+file header/JSON. The mirror is one-way: edits to the mirror files are not
+imported back.
 
 **Host allowlist (important):** the service rejects requests whose `Host`/`Origin`
 headers don't match an allowlisted host — DNS-rebinding protection. The default
@@ -321,7 +323,7 @@ embedder elsewhere and set `EMBED_URL` to it.
 
 ```bash
 uv sync
-uv run pytest        # 82 tests
+uv run pytest        # 83 tests
 ```
 
 ## License
