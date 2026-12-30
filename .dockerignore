@@ -4,3 +4,7 @@
 __pycache__
 *.pyc
 *.egg-info
+# Volume mounts on the deploy host — must never enter the build context.
+data
+models
+*.gguf
