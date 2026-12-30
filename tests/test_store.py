@@ -246,13 +246,35 @@ def test_mirror_duplicate_slugs_merge_into_one_file(tmp_path):
         s.close()
 
 
-def test_mirror_concurrent_writes_keep_all_entries(tmp_path):
+def test_mirror_concurrent_writes_keep_all_entries(tmp_path, monkeypatch):
     import threading
+    import time
+    from pathlib import Path
 
     from memstore.store import Store
 
     mir = tmp_path / "conc"
     s = Store(tmp_path / "c.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
+    orig_write_text = Path.write_text
+    guard = threading.Lock()
+    active = 0
+    max_active = 0
+
+    def tracked_write_text(self, *args, **kwargs):
+        nonlocal active, max_active
+        if mir in self.parents:
+            with guard:
+                active += 1
+                max_active = max(max_active, active)
+            try:
+                time.sleep(0.01)
+                return orig_write_text(self, *args, **kwargs)
+            finally:
+                with guard:
+                    active -= 1
+        return orig_write_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", tracked_write_text)
     try:
         threads = [
             threading.Thread(target=s.remember, args=(f"Claim number {i}.",))
@@ -262,11 +284,27 @@ def test_mirror_concurrent_writes_keep_all_entries(tmp_path):
             t.start()
         for t in threads:
             t.join()
+        assert max_active == 1  # store lock must serialize mirror writes
         base = mir / "memory-md" / "decision"
         for i in range(8):
             assert f"Claim number {i}." in (
                 base / f"claim-number-{i}.md"
             ).read_text()
+    finally:
+        s.close()
+
+
+def test_mirror_overwrites_corrupt_utf8_file(tmp_path):
+    from memstore.store import Store
+
+    mir = tmp_path / "corrupt"
+    s = Store(tmp_path / "u.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
+    try:
+        s.remember("Alpha claim.")
+        f = mir / "memory-md" / "decision" / "alpha-claim.md"
+        f.write_bytes(b"\xff\xfeinvalid")
+        s.remember("Beta claim.")
+        assert "Alpha claim." in f.read_text(encoding="utf-8")
     finally:
         s.close()
 
@@ -540,3 +578,370 @@ def test_vec_status_migrates_from_old_schema(tmp_path):
         assert s.recall("Legacy.", include_superseded=True)[0]["id"] == 1
     finally:
         s.close()
+
+
+def test_revise_in_place_on_superseded_entry(store):
+    old = store.remember("Old claim.", tags=["initial"])
+    store.remember("New claim.", supersedes_id=old["id"])
+    r_tags = store.revise(old["id"], tags=["archived"])
+    assert r_tags["id"] == old["id"] and r_tags["created"] is False
+    assert r_tags["status"] == "superseded"
+    row = next(
+        h for h in store.recall("Old claim.", include_superseded=True) if h["id"] == old["id"]
+    )
+    assert row["tags"] == ["archived"]
+    r_rej = store.revise(old["id"], status="rejected")
+    assert r_rej["id"] == old["id"] and r_rej["status"] == "rejected" and r_rej["created"] is False
+    with pytest.raises(ValueError):
+        store.revise(old["id"], status="active")
+
+
+def test_recall_tags_and_since_pre_filter_past_pool(tmp_path):
+    def embed(text):
+        if text == "needle":
+            return [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        if text.startswith("filler"):
+            return [0.99, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        return [0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+    from memstore.store import Store
+
+    s = Store(tmp_path / "filter_pool.db", embed, dim=8)
+    try:
+        for i in range(55):
+            r = s.remember(f"filler item {i}", tags=["common"])
+            s.db.execute(
+                "UPDATE entries SET created_at = '2025-01-01T00:00:00+00:00' WHERE id = ?",
+                (r["id"],),
+            )
+        s.db.commit()
+        s.remember("target entry", tags=["rare"])
+        by_tag = s.recall("needle", tags=["rare"])
+        assert [h["claim"] for h in by_tag] == ["target entry"]
+        by_since = s.recall("needle", since="2026-01-01")
+        assert [h["claim"] for h in by_since] == ["target entry"]
+    finally:
+        s.close()
+
+
+def test_metadata_field_validation(store):
+    for bad_kind in ("", "   ", "k" * 65):
+        with pytest.raises(ValueError):
+            store.remember("Valid claim.", kind=bad_kind)
+    for field in ("source_agent", "source_session", "source_ref"):
+        with pytest.raises(ValueError):
+            store.remember("Valid claim.", **{field: "x" * 257})
+    entry = store.remember("Editable claim.")
+    for field in ("source_agent", "source_session"):
+        with pytest.raises(ValueError):
+            store.revise(entry["id"], **{field: "x" * 257})
+
+
+def test_remember_concurrent_same_claim_dedups(tmp_path):
+    import threading
+
+    from memstore.store import Store
+
+    barrier = threading.Barrier(2, timeout=5)
+
+    def embed(text):
+        barrier.wait()
+        return [0.1] * 8
+
+    s = Store(tmp_path / "dedup_race.db", embed, dim=8)
+    results = []
+    errors = []
+    lock = threading.Lock()
+
+    def worker(tag):
+        try:
+            r = s.remember("Same concurrent claim.", tags=[tag])
+            with lock:
+                results.append(r)
+        except Exception as e:  # noqa: BLE001
+            with lock:
+                errors.append(e)
+
+    try:
+        t1 = threading.Thread(target=worker, args=("t1",))
+        t2 = threading.Thread(target=worker, args=("t2",))
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+        assert not errors
+        assert len(results) == 2
+        assert results[0]["id"] == results[1]["id"]
+        assert sorted(r["deduplicated"] for r in results) == [False, True]
+        assert s.count() == 1
+    finally:
+        s.close()
+
+
+def test_recall_matches_rationale_and_weights_claim_higher(tmp_path):
+    from memstore.store import Store
+
+    # Equal embeddings so BM25 column weighting (claim 2.0 vs rationale 1.0) decides order.
+    s = Store(tmp_path / "rat.db", lambda t: [0.1] * 8, dim=8)
+    try:
+        r_rat = s.remember("Use SQLite.", rationale="Qdrant uses too much VRAM")
+        r_claim = s.remember("Qdrant is heavy.", rationale="just testing")
+        hits = s.recall("Qdrant")
+        assert [h["id"] for h in hits] == [r_claim["id"], r_rat["id"]]
+
+        # Filling an empty rationale via dedup must also index the new rationale in FTS5.
+        r_blank = s.remember("Deploy on homelab.")
+        assert s.db.execute(
+            'SELECT rowid FROM fts_entries WHERE fts_entries MATCH \'"tailnet"\''
+        ).fetchall() == []
+        s.remember("deploy on homelab.", rationale="reachable over tailnet")
+        assert s.db.execute(
+            'SELECT rowid FROM fts_entries WHERE fts_entries MATCH \'"tailnet"\''
+        ).fetchall() == [(r_blank["id"],)]
+        assert s.recall("tailnet")[0]["id"] == r_blank["id"]
+    finally:
+        s.close()
+
+
+def test_legacy_fts_migrates_to_include_rationale(tmp_path):
+    import json
+    import sqlite3
+
+    import sqlite_vec
+
+    path = tmp_path / "legacy_fts.db"
+    db = sqlite3.connect(str(path))
+    db.enable_load_extension(True)
+    sqlite_vec.load(db)
+    db.execute(
+        "CREATE TABLE entries (id INTEGER PRIMARY KEY, kind TEXT NOT NULL,"
+        " claim TEXT NOT NULL, rationale TEXT, status TEXT NOT NULL DEFAULT 'active',"
+        " supersedes_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,"
+        " tags TEXT NOT NULL DEFAULT '[]', source_agent TEXT, source_session TEXT,"
+        " source_ref TEXT, content_hash TEXT NOT NULL, created_at TEXT NOT NULL,"
+        " updated_at TEXT NOT NULL)"
+    )
+    db.execute("CREATE VIRTUAL TABLE fts_entries USING fts5(claim)")
+    db.execute(
+        "CREATE VIRTUAL TABLE vec_entries USING vec0("
+        "entry_id INTEGER PRIMARY KEY, embedding float[8] distance_metric=cosine, status TEXT)"
+    )
+    db.execute(
+        "INSERT INTO entries VALUES (1, 'decision', 'Legacy claim.', 'specialword rationale',"
+        " 'active', NULL, '[]', 'pi', NULL, NULL, 'h', '2026-01-01T00:00:00+00:00',"
+        " '2026-01-01T00:00:00+00:00')"
+    )
+    db.execute("INSERT INTO fts_entries(rowid, claim) VALUES (1, 'Legacy claim.')")
+    db.execute(
+        "INSERT INTO vec_entries(entry_id, embedding, status) VALUES (1, ?, 'active')",
+        (json.dumps([0.1] * 8),),
+    )
+    db.execute("PRAGMA user_version = 1")
+    db.commit()
+    db.close()
+
+    from memstore.store import Store
+
+    s = Store(path, lambda t: [0.1] * 8, dim=8)
+    try:
+        assert s.db.execute("PRAGMA user_version").fetchone()[0] == 2
+        hits = s.recall("specialword")
+        assert [h["id"] for h in hits] == [1]
+    finally:
+        s.close()
+
+
+def test_remember_returns_similar_hints(tmp_path):
+    from memstore.store import Store
+
+    vecs = {
+        "base": [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "near": [0.98, 0.2, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "far": [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        "replace": [0.99, 0.14, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    }
+    s = Store(tmp_path / "sim.db", lambda t: vecs[t], dim=8)
+    try:
+        e1 = s.remember("base")
+        assert "similar" not in e1
+        e3 = s.remember("far")
+        assert "similar" not in e3
+        e2 = s.remember("near")
+        assert "similar" in e2
+        assert [h["id"] for h in e2["similar"]] == [e1["id"]]
+        assert e2["similar"][0]["claim"] == "base"
+        assert 0.0 <= e2["similar"][0]["distance"] < 0.12
+        # Superseding e1 explicitly must exclude e1 from similar hints.
+        e4 = s.remember("replace", supersedes_id=e1["id"])
+        sim_ids = [h["id"] for h in e4.get("similar", [])]
+        assert e1["id"] not in sim_ids
+    finally:
+        s.close()
+
+
+def test_get_entry_and_chain(store):
+    a = store.remember("Step A.", kind="decision", tags=["seq"])
+    b = store.revise(a["id"], claim="Step B.", source_agent="pi")
+    c = store.revise(b["id"], claim="Step C.", source_agent="opencode")
+
+    single = store.get(b["id"])
+    assert single is not None and single["claim"] == "Step B."
+    assert "chain" not in single
+
+    with_chain = store.get(b["id"], include_chain=True)
+    assert [e["id"] for e in with_chain["chain"]] == [a["id"], b["id"], c["id"]]
+    # Ensure chain is JSON-serializable (no circular reference).
+    import json
+
+    json.dumps(with_chain)
+    assert store.get(999999) is None
+
+
+def test_list_entries_filters_and_pagination(tmp_path):
+    calls = []
+
+    def embed(text):
+        calls.append(text)
+        return [0.1] * 8
+
+    from memstore.store import Store
+
+    s = Store(tmp_path / "list.db", embed, dim=8)
+    try:
+        e1 = s.remember("First.", kind="fact", tags=["a"], source_agent="pi")
+        e2 = s.remember("Second.", kind="decision", tags=["b"], source_agent="opencode")
+        e3 = s.remember("Third.", kind="decision", tags=["a", "c"], source_agent="pi")
+        s.revise(e1["id"], status="superseded")
+        s.db.execute(
+            "UPDATE entries SET created_at = '2025-01-01T00:00:00+00:00' WHERE id = ?",
+            (e2["id"],),
+        )
+        s.db.commit()
+
+        calls.clear()
+        # Active newest-first (e3 then e2; e1 is superseded).
+        assert [e["id"] for e in s.list_entries()] == [e3["id"], e2["id"]]
+        assert [e["id"] for e in s.list_entries(limit=1, offset=1)] == [e2["id"]]
+        assert [e["id"] for e in s.list_entries(kind="decision", source_agent="pi")] == [e3["id"]]
+        assert [e["id"] for e in s.list_entries(tags=["b"])] == [e2["id"]]
+        assert [e["id"] for e in s.list_entries(since="2026-01-01")] == [e3["id"]]
+        assert [e["id"] for e in s.list_entries(status="superseded")] == [e1["id"]]
+        assert len(s.list_entries(status="all")) == 3
+        assert calls == []  # zero embedder calls
+        with pytest.raises(ValueError):
+            s.list_entries(status="bogus")
+        with pytest.raises(ValueError):
+            s.list_entries(offset=-1)
+    finally:
+        s.close()
+
+
+def test_stats(store):
+    a = store.remember("One.", kind="decision", tags=["t1", "t2"], source_agent="pi")
+    store.remember("Two.", kind="fact", tags=["t1"], source_agent="opencode")
+    store.remember("Three.", kind="decision", tags=["old"], source_agent=None)
+    store.revise(a["id"], status="superseded")
+
+    st = store.stats()
+    assert st["total"] == 3
+    assert st["by_status"] == {"active": 2, "superseded": 1}
+    assert st["by_kind"] == {"decision": 2, "fact": 1}
+    assert st["by_agent"] == {"opencode": 1, "pi": 1, "unknown": 1}
+    # top_tags counts active entries only.
+    assert st["top_tags"] == [{"tag": "old", "count": 1}, {"tag": "t1", "count": 1}]
+
+
+def test_backup_produces_valid_sqlite_snapshot(tmp_path):
+    from memstore.store import Store
+
+    src = tmp_path / "src.db"
+    dst = tmp_path / "backup.db"
+    s = Store(src, lambda t: [0.1] * 8, dim=8)
+    try:
+        s.remember("Backed up claim.", tags=["ops"])
+        size = s.backup(dst)
+        assert size > 0 and dst.exists()
+    finally:
+        s.close()
+
+    s2 = Store(dst, lambda t: [0.1] * 8, dim=8)
+    try:
+        hits = s2.recall("Backed up")
+        assert [h["claim"] for h in hits] == ["Backed up claim."]
+    finally:
+        s2.close()
+
+
+def test_dedup_rationale_fill_reembeds(tmp_path):
+    import json
+
+    from memstore.store import Store
+
+    def embed(text):
+        return [0.9] * 8 if "tailnet" in text else [0.1] * 8
+
+    s = Store(tmp_path / "dedup_reembed.db", embed, dim=8)
+    try:
+        a = s.remember("Deploy on homelab.")
+        assert json.loads(
+            s.db.execute(
+                "SELECT vec_to_json(embedding) FROM vec_entries WHERE entry_id = ?",
+                (a["id"],),
+            ).fetchone()[0]
+        ) == [0.1] * 8
+        b = s.remember("deploy on homelab.", rationale="reachable over tailnet")
+        assert b["deduplicated"] is True
+        assert json.loads(
+            s.db.execute(
+                "SELECT vec_to_json(embedding) FROM vec_entries WHERE entry_id = ?",
+                (a["id"],),
+            ).fetchone()[0]
+        ) == [0.9] * 8
+    finally:
+        s.close()
+
+
+def test_dedup_rationale_fill_restores_on_embedder_failure(tmp_path):
+    from memstore.embed import EmbedderError
+    from memstore.store import Store
+
+    def embed(text):
+        if "tailnet" in text:
+            raise EmbedderError("embedder down")
+        return [0.1] * 8
+
+    s = Store(tmp_path / "dedup_restore.db", embed, dim=8)
+    try:
+        a = s.remember("Deploy on homelab.")
+        with pytest.raises(EmbedderError):
+            s.remember("deploy on homelab.", rationale="reachable over tailnet")
+        row = s.db.execute(
+            "SELECT rationale FROM entries WHERE id = ?", (a["id"],)
+        ).fetchone()
+        assert row[0] is None
+        assert s.db.execute(
+            'SELECT rowid FROM fts_entries WHERE fts_entries MATCH \'"tailnet"\''
+        ).fetchall() == []
+    finally:
+        s.close()
+
+
+def test_revise_whitespace_claim_on_superseded_raises(store):
+    old = store.remember("Old claim.")
+    store.remember("New claim.", supersedes_id=old["id"])
+    with pytest.raises(ValueError):
+        store.revise(old["id"], claim="  OLD   CLAIM. ")
+    # Tags-only edits on a superseded entry remain allowed.
+    assert store.revise(old["id"], tags=["archived"])["created"] is False
+
+
+def test_list_entries_rejects_empty_kind_and_source_agent(store):
+    store.remember("Something.")
+    for kwargs in (
+        {"kind": ""},
+        {"kind": "   "},
+        {"source_agent": ""},
+        {"source_agent": "   "},
+    ):
+        with pytest.raises(ValueError):
+            store.list_entries(**kwargs)

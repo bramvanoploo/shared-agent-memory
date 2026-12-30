@@ -151,3 +151,39 @@ def test_cli_api_key(keyed_url):
     assert r.returncode == 1 and "401" in r.stderr
     r = run_cli({"MEMORY_API_KEY": "s3cret"})
     assert r.returncode == 0 and "remembered #" in r.stdout
+
+
+def test_cli_show_list_stats_backup(server_url, tmp_path):
+    import sqlite3
+
+    r1 = mem(
+        ["remember", "--claim", "First CLI claim.", "--kind", "fact", "--tags", "cli", "--agent", "pi"],
+        server_url,
+    )
+    assert r1.returncode == 0, r1.stderr
+    id1 = re.search(r"#(\d+)", r1.stdout).group(1)
+    r2 = mem(["revise", id1, "--claim", "Second CLI claim.", "--agent", "opencode"], server_url)
+    assert r2.returncode == 0, r2.stderr
+    id2 = re.search(r"#(\d+)", r2.stdout).group(1)
+
+    rs = mem(["show", id2, "--chain"], server_url)
+    assert rs.returncode == 0, rs.stderr
+    assert "Second CLI claim." in rs.stdout and "chain:" in rs.stdout and "First CLI claim." in rs.stdout
+
+    rl = mem(["list", "--status", "all", "--tags", "cli"], server_url)
+    assert rl.returncode == 0, rl.stderr
+    assert "Second CLI claim." in rl.stdout and "First CLI claim." in rl.stdout
+
+    rst = mem(["stats"], server_url)
+    assert rst.returncode == 0, rst.stderr
+    assert "total: 2" in rst.stdout and "active=1" in rst.stdout
+
+    bk = tmp_path / "cli-backup.db"
+    rb = mem(["backup", str(bk)], server_url)
+    assert rb.returncode == 0, rb.stderr
+    assert bk.exists()
+    con = sqlite3.connect(str(bk))
+    try:
+        assert con.execute("SELECT COUNT(*) FROM entries").fetchone()[0] == 2
+    finally:
+        con.close()

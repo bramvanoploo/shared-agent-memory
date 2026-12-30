@@ -41,5 +41,9 @@ def test_key_guards_every_other_route(store, monkeypatch):
     monkeypatch.setenv("MEMORY_API_KEY", "s3cret")
     c = client(store)
     assert c.get("/api/export").status_code == 401
+    assert c.get("/api/entry/1").status_code == 401
+    assert c.post("/api/list", json={}).status_code == 401
+    assert c.get("/api/stats").status_code == 401
+    assert c.get("/api/backup").status_code == 401
     assert c.post("/api/recall", json={"query": "x"}).status_code == 401
     assert c.get("/mcp").status_code == 401

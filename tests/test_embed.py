@@ -174,3 +174,23 @@ def test_duplicate_indices_raise():
             client.embed(["alpha", "beta"])
     finally:
         srv.shutdown()
+
+
+def test_embed_boolean_vector_raises():
+    class BoolHandler(_StubHandler):
+        def do_POST(self):
+            payload = json.dumps({"data": [{"embedding": [0.5, True], "index": 0}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), BoolHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        client = EmbedderClient(f"http://127.0.0.1:{srv.server_address[1]}", timeout=5.0)
+        with pytest.raises(EmbedderError):
+            client.embed(["alpha"])
+    finally:
+        srv.shutdown()

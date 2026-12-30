@@ -55,3 +55,31 @@ uncomment the `deploy:` block under `memory-embed` in `compose.yaml` and put
 the UUID in `device_ids` — an index like `"0"` works there as well. List
 several ids to spread layers across multiple GPUs. No GPU to give? Run the
 embedder elsewhere and set `EMBED_URL` to it.
+
+## Re-embedding (switching models)
+
+Switching to a different embedding model changes the vector space (and often
+the dimension). Stop the running `shared-agent-memory` service first, start the
+new embedder, and run:
+
+```bash
+python -m memstore.reembed \
+  --db /data/memory.db \
+  --embed-url http://memory-embed:8080 \
+  --embed-model new-model-name
+```
+
+Defaults for `--db`, `--embed-url`, and `--embed-model` come from the same
+`MEMORY_CONFIG` / env vars as the service. The command:
+
+1. Probes the new embedder to detect the output dimension.
+2. Takes an automatic SQLite backup (`<db>.bak.<timestamp>`) via
+   `sqlite3.backup()` unless `--no-backup` is passed.
+3. Re-embeds every entry (including `rationale`) in batches (`--batch-size`,
+   default `32`).
+4. Replaces `vec_entries` inside a single transaction (rolling back on error),
+   ensures `fts_entries` indexes `(claim, rationale)`, and updates the schema
+   version.
+
+After it completes, update `EMBED_MODEL` and `EMBED_DIM` and start the service
+again.

@@ -22,7 +22,7 @@ def fail(msg):
     sys.exit(1)
 
 
-def request(method, path, payload=None):
+def request_bytes(method, path, payload=None):
     url = BASE + path
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=data, method=method)
@@ -32,7 +32,7 @@ def request(method, path, payload=None):
         req.add_header("Authorization", "Bearer " + API_KEY)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
-            return resp.read().decode()
+            return resp.read()
     except urllib.error.HTTPError as e:
         try:
             detail = json.loads(e.read()).get("error", e.reason)
@@ -41,6 +41,10 @@ def request(method, path, payload=None):
         fail("HTTP {}: {}".format(e.code, detail))
     except (urllib.error.URLError, OSError) as e:
         fail("cannot reach {}: {}".format(BASE, getattr(e, "reason", e)))
+
+
+def request(method, path, payload=None):
+    return request_bytes(method, path, payload).decode()
 
 
 def post(path, payload):
@@ -91,6 +95,24 @@ def main():
     sp = sub.add_parser("export", help="write all memories as markdown")
     sp.add_argument("path")
 
+    sp = sub.add_parser("show", help="show one entry by id")
+    sp.add_argument("id", type=int)
+    sp.add_argument("--chain", action="store_true", help="include supersession chain")
+
+    sp = sub.add_parser("list", help="browse entries without calling the embedder")
+    sp.add_argument("--limit", type=int, default=20)
+    sp.add_argument("--offset", type=int, default=0)
+    sp.add_argument("--kind")
+    sp.add_argument("--tags")
+    sp.add_argument("--since")
+    sp.add_argument("--agent")
+    sp.add_argument("--status", default="active")
+
+    sub.add_parser("stats", help="show counts by status, kind, agent, and top tags")
+
+    sp = sub.add_parser("backup", help="download a consistent SQLite backup")
+    sp.add_argument("path")
+
     args = p.parse_args()
 
     if args.cmd == "remember":
@@ -108,6 +130,8 @@ def main():
         )
         dup = " (deduplicated)" if r["deduplicated"] else ""
         print("remembered #{} ({}){}".format(r["id"], r["status"], dup))
+        for sim in r.get("similar") or []:
+            print("  similar: #{} ({}) {}".format(sim["id"], sim["distance"], sim["claim"]))
     elif args.cmd == "recall":
         r = post(
             "/api/recall",
@@ -151,6 +175,84 @@ def main():
         except OSError as e:
             fail("cannot write {}: {}".format(args.path, e))
         print("exported to {}".format(args.path))
+    elif args.cmd == "show":
+        qs = "?chain=1" if args.chain else ""
+        try:
+            e = json.loads(request("GET", "/api/entry/{}{}".format(args.id, qs)))
+        except json.JSONDecodeError:
+            fail("unexpected non-JSON response from /api/entry")
+        print(
+            "[#{}] ({}, {}, {}, {}) {}".format(
+                e["id"],
+                e["kind"],
+                e["status"],
+                e["created_at"][:10],
+                e["source_agent"] or "unknown",
+                e["claim"],
+            )
+        )
+        if e.get("rationale"):
+            print("  rationale: {}".format(e["rationale"]))
+        if e.get("tags"):
+            print("  tags: {}".format(", ".join(e["tags"])))
+        if e.get("supersedes_id") is not None:
+            print("  supersedes: #{}".format(e["supersedes_id"]))
+        if args.chain and e.get("chain"):
+            print("  chain:")
+            for c in e["chain"]:
+                mark = "*" if c["id"] == e["id"] else " "
+                print(
+                    "  {} [#{}] ({}, {}) {}".format(
+                        mark, c["id"], c["status"], c["created_at"][:10], c["claim"]
+                    )
+                )
+    elif args.cmd == "list":
+        r = post(
+            "/api/list",
+            {
+                "limit": args.limit,
+                "offset": args.offset,
+                "kind": args.kind,
+                "tags": tags(args.tags),
+                "since": args.since,
+                "source_agent": args.agent,
+                "status": args.status,
+            },
+        )
+        for h in r["results"]:
+            print(
+                "[#{}] ({}, {}, {}) {}".format(
+                    h["id"], h["status"], h["created_at"][:10], h["source_agent"] or "unknown", h["claim"]
+                )
+            )
+    elif args.cmd == "stats":
+        try:
+            s = json.loads(request("GET", "/api/stats"))
+        except json.JSONDecodeError:
+            fail("unexpected non-JSON response from /api/stats")
+        print("total: {}".format(s["total"]))
+        if s["by_status"]:
+            print("by status: " + ", ".join("{}={}".format(k, v) for k, v in s["by_status"].items()))
+        if s["by_kind"]:
+            print("by kind: " + ", ".join("{}={}".format(k, v) for k, v in s["by_kind"].items()))
+        if s["by_agent"]:
+            print("by agent: " + ", ".join("{}={}".format(k, v) for k, v in s["by_agent"].items()))
+        if s["top_tags"]:
+            print("top tags: " + ", ".join("{} ({})".format(t["tag"], t["count"]) for t in s["top_tags"]))
+    elif args.cmd == "backup":
+        data = request_bytes("GET", "/api/backup")
+        tmp = args.path + ".tmp"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+            os.replace(tmp, args.path)
+        except OSError as e:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            fail("cannot write {}: {}".format(args.path, e))
+        print("backed up {} bytes to {}".format(len(data), args.path))
 
 
 if __name__ == "__main__":

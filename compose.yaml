@@ -1,7 +1,7 @@
 # Shared agent memory service + optional bundled embedder.
 #
 # The values below are placeholders — replace them with your own (host
-# allowlist, GPU device id). See the README for every setting.
+# allowlist, GPU device id). See documentation/configuration.md for every setting.
 #
 # The default embedder image is the base CPU variant (`server`). For a GPU,
 # pick the vendor variant and add `-ngl` back — README → Hardware.

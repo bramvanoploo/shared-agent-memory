@@ -103,7 +103,14 @@ def test_mcp_tools_registered(store):
     server = MCPServer("memory")
     build_mcp(server, store)
     tools = asyncio.run(server.list_tools())
-    assert sorted(t.name for t in tools) == ["forget", "recall", "remember", "revise"]
+    assert sorted(t.name for t in tools) == [
+        "forget",
+        "get",
+        "list",
+        "recall",
+        "remember",
+        "revise",
+    ]
 
 
 @pytest.fixture
@@ -172,6 +179,8 @@ def test_mcp_roundtrip(store):
                 tools = await session.list_tools()
                 assert sorted(t.name for t in tools.tools) == [
                     "forget",
+                    "get",
+                    "list",
                     "recall",
                     "remember",
                     "revise",
@@ -180,7 +189,23 @@ def test_mcp_roundtrip(store):
                     "remember", {"claim": "MCP roundtrip works.", "source_agent": "opencode"}
                 )
                 assert not res.is_error
-                assert json.loads(res.content[0].text)["status"] == "active"
+                created = json.loads(res.content[0].text)
+                assert created["status"] == "active"
+                res_get = await session.call_tool(
+                    "get", {"id": created["id"], "include_chain": True}
+                )
+                assert not res_get.is_error
+                got = json.loads(res_get.content[0].text)
+                assert got["claim"] == "MCP roundtrip works."
+                assert [e["id"] for e in got["chain"]] == [created["id"]]
+                res_get_miss = await session.call_tool("get", {"id": 999999})
+                assert res_get_miss.is_error and "no entry 999999" in res_get_miss.content[0].text
+                res_list = await session.call_tool("list", {"source_agent": "opencode"})
+                assert not res_list.is_error
+                assert any(
+                    h["claim"] == "MCP roundtrip works."
+                    for h in json.loads(res_list.content[0].text)["results"]
+                )
                 res2 = await session.call_tool("recall", {"query": "MCP roundtrip"})
                 assert not res2.is_error
                 payload = json.loads(res2.content[0].text)
@@ -261,3 +286,83 @@ def test_rest_boundary_validation(app):
         c.post("/api/recall", json={"query": "x", "include_superseded": False}).status_code
         == 200
     )
+
+
+def test_rest_rejects_empty_kind(app):
+    c = TestClient(app, base_url="http://localhost")
+    assert c.post("/api/remember", json={"claim": "ok", "kind": ""}).status_code == 400
+    assert c.post("/api/remember", json={"claim": "ok"}).status_code == 200
+
+
+def test_main_probes_embedder_before_creating_db(tmp_path, monkeypatch):
+    from memstore import service
+    from memstore.embed import EmbedderClient, EmbedderError
+
+    db_path = tmp_path / "never_created.db"
+    monkeypatch.setenv("MEMORY_DB", str(db_path))
+    monkeypatch.setenv("MEMORY_CONFIG", str(tmp_path / "missing.toml"))
+    monkeypatch.setenv("EMBED_DIM", "1024")
+
+    monkeypatch.setattr(EmbedderClient, "embed_one", lambda self, text: [0.1] * 8)
+    with pytest.raises(SystemExit, match="embed_dim=1024"):
+        service.main()
+    assert not db_path.exists()
+
+    def fail_probe(self, text):
+        raise EmbedderError("connection refused")
+
+    monkeypatch.setattr(EmbedderClient, "embed_one", fail_probe)
+    with pytest.raises(SystemExit, match="unreachable"):
+        service.main()
+    assert not db_path.exists()
+
+
+def test_rest_get_list_stats_backup(app, tmp_path):
+    import sqlite3
+
+    c = TestClient(app, base_url="http://localhost")
+    r1 = c.post(
+        "/api/remember",
+        json={"claim": "First entry.", "kind": "fact", "tags": ["ops"], "source_agent": "pi"},
+    ).json()
+    r2 = c.post(
+        "/api/revise",
+        json={"id": r1["id"], "claim": "Second entry.", "source_agent": "opencode"},
+    ).json()
+
+    # GET /api/entry/{id}
+    g = c.get(f"/api/entry/{r2['id']}")
+    assert g.status_code == 200 and g.json()["claim"] == "Second entry."
+    assert "chain" not in g.json()
+    gc = c.get(f"/api/entry/{r2['id']}?chain=1")
+    assert gc.status_code == 200
+    assert [e["id"] for e in gc.json()["chain"]] == [r1["id"], r2["id"]]
+    assert c.get("/api/entry/999999").status_code == 404
+    assert c.get(f"/api/entry/{r2['id']}?chain=nope").status_code == 400
+
+    # POST /api/list
+    lst = c.post("/api/list", json={"status": "all", "kind": "fact"})
+    assert lst.status_code == 200
+    assert [e["id"] for e in lst.json()["results"]] == [r2["id"], r1["id"]]
+    assert c.post("/api/list", json={"limit": 0}).status_code == 400
+    assert c.post("/api/list", json={"offset": -1}).status_code == 400
+    assert c.post("/api/list", json={"status": "invalid"}).status_code == 400
+
+    # GET /api/stats
+    st = c.get("/api/stats")
+    assert st.status_code == 200
+    body = st.json()
+    assert body["total"] == 2
+    assert body["by_status"] == {"active": 1, "superseded": 1}
+
+    # GET /api/backup
+    bk = c.get("/api/backup")
+    assert bk.status_code == 200
+    assert bk.headers["content-type"] == "application/vnd.sqlite3"
+    bk_path = tmp_path / "dl.db"
+    bk_path.write_bytes(bk.content)
+    con = sqlite3.connect(str(bk_path))
+    try:
+        assert con.execute("SELECT COUNT(*) FROM entries").fetchone()[0] == 2
+    finally:
+        con.close()

@@ -1,0 +1,128 @@
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+import pytest
+
+from memstore import reembed
+from memstore.store import Store
+
+
+def test_reembed_changes_dimension_and_creates_backup(tmp_path):
+    db_path = tmp_path / "mem.db"
+    s = Store(db_path, lambda t: [0.25] * 4, dim=4)
+    a = s.remember("Alpha claim.", rationale="alpha keyword")
+    b = s.remember("Beta claim.")
+    s.revise(a["id"], status="superseded")
+    s.remember("Gamma claim.")
+    s.close()
+
+    calls = []
+
+    def batch_8dim(texts):
+        calls.append(list(texts))
+        return [[0.5 if i == 0 else 0.1] * 8 for i, _ in enumerate(texts)]
+
+    res = reembed.reembed_db(db_path, batch_8dim, batch_size=2, backup=True)
+    assert res["entries"] == 3
+    assert res["dim"] == 8
+    assert res["backup"] is not None
+    # Probe + 2 batches (size 2 + size 1)
+    assert len(calls) == 3
+
+    from pathlib import Path
+
+    assert Path(res["backup"]).exists()
+
+    # Re-open at the new dimension and verify recall + status preservation.
+    s2 = Store(db_path, lambda t: [0.5] * 8, dim=8)
+    try:
+        active_ids = {h["id"] for h in s2.recall("Gamma")}
+        assert b["id"] in active_ids and a["id"] not in active_ids
+        all_hits = s2.recall("alpha keyword", include_superseded=True)
+        assert any(h["id"] == a["id"] and h["status"] == "superseded" for h in all_hits)
+    finally:
+        s2.close()
+
+
+def test_reembed_failure_leaves_db_intact(tmp_path):
+    db_path = tmp_path / "intact.db"
+    s = Store(db_path, lambda t: [0.25] * 4, dim=4)
+    s.remember("Keep me.")
+    s.close()
+
+    def failing_batch(texts):
+        if texts == ["dimension probe"]:
+            return [[0.1] * 8]
+        raise RuntimeError("embedder exploded mid-batch")
+
+    with pytest.raises(RuntimeError, match="exploded"):
+        reembed.reembed_db(db_path, failing_batch, backup=False)
+
+    s2 = Store(db_path, lambda t: [0.25] * 4, dim=4)
+    try:
+        assert [h["claim"] for h in s2.recall("Keep me.")] == ["Keep me."]
+    finally:
+        s2.close()
+
+
+def test_reembed_cli_main(tmp_path, capsys):
+    db_path = tmp_path / "cli.db"
+    s = Store(db_path, lambda t: [0.1] * 4, dim=4)
+    s.remember("CLI reembed entry.")
+    s.close()
+
+    class StubEmbed(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            texts = body["input"]
+            data = [{"embedding": [0.2] * 6, "index": i} for i in range(len(texts))]
+            payload = json.dumps({"data": data}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), StubEmbed)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{srv.server_address[1]}"
+        reembed.main(["--db", str(db_path), "--embed-url", url, "--no-backup"])
+        out = capsys.readouterr().out
+        assert "re-embedded 1 entries at 6 dims" in out
+    finally:
+        srv.shutdown()
+
+    s2 = Store(db_path, lambda t: [0.2] * 6, dim=6)
+    try:
+        assert [h["claim"] for h in s2.recall("CLI reembed")] == ["CLI reembed entry."]
+    finally:
+        s2.close()
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), True])
+def test_reembed_rejects_non_finite_or_bool_vector_and_leaves_db_intact(
+    tmp_path, bad_value
+):
+    db_path = tmp_path / "badvec.db"
+    s = Store(db_path, lambda t: [0.25] * 4, dim=4)
+    s.remember("Keep me.")
+    s.close()
+
+    def bad_batch(texts):
+        if texts == ["dimension probe"]:
+            return [[0.1] * 8]
+        return [[bad_value] * 8 for _ in texts]
+
+    with pytest.raises(ValueError):
+        reembed.reembed_db(db_path, bad_batch, backup=False)
+
+    s2 = Store(db_path, lambda t: [0.25] * 4, dim=4)
+    try:
+        assert [h["claim"] for h in s2.recall("Keep me.")] == ["Keep me."]
+    finally:
+        s2.close()

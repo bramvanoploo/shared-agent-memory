@@ -39,10 +39,12 @@ SQLite store, served over MCP and a small REST API.
    `superseded`, a new entry takes its place — `recall` shows the current
    truth, `include_superseded` shows the history.
 
-Under the hood: writes are deduped and embedded (1024-dim vectors via
-Qwen3-Embedding-0.6B), stored in SQLite; recall fuses vector search (sqlite-vec)
-with FTS5 keyword search. The same data is exposed as MCP tools
-(`remember`/`recall`/`revise`/`forget`) and a REST API.
+Under the hood: writes are deduped (with non-blocking near-duplicate hints)
+and embedded (1024-dim vectors via Qwen3-Embedding-0.6B), stored in SQLite;
+recall fuses vector search (sqlite-vec) with weighted FTS5 keyword search over
+both `claim` and `rationale`. The same data is exposed as MCP tools
+(`remember`/`recall`/`revise`/`forget`/`get`/`list`), a REST API (including
+stats and online SQLite backup), and a CLI.
 
 ## Quick start
 
@@ -81,7 +83,7 @@ for GPU hardware see [Hardware](#hardware) below.
 # Shared agent memory service + optional bundled embedder.
 #
 # The values below are placeholders — replace them with your own (host
-# allowlist, GPU device id). See the README for every setting.
+# allowlist, GPU device id). See documentation/configuration.md for every setting.
 #
 # The default embedder image is the base CPU variant (`server`). For a GPU,
 # pick the vendor variant and add `-ngl` back — README → Hardware.
@@ -172,21 +174,15 @@ services:
 ## Hardware
 
 The embedder runs on your hardware — pick the llama.cpp image variant that
-matches your GPU (or none), and change two things in the compose file: the
-`image:` line and how the hardware is exposed. GPU variants need `-ngl 99`
-added to the command (offload layers); the default runs without it.
+matches your GPU (or keep the default CPU image). For a GPU, change three
+things under `memory-embed` in the compose file: the `image:` line, how the
+hardware is exposed, and add `-ngl 99` to `command:` (to offload layers to the
+GPU). See [documentation/embedder.md](documentation/embedder.md#gpu-vendors)
+for the full vendor table (`server-cuda13`, `server-cuda`, `server-rocm`,
+`server-intel`, `server-vulkan`, `server`) and caveats.
 
-| Hardware | Image | Apply in the compose file |
-|----------|-------|---------------------------|
-| NVIDIA, modern (Turing/sm_75+) | `server-cuda13` | see snippet below |
-| NVIDIA, older (Pascal sm_61 / Volta sm_70) | `server-cuda` (CUDA 12) | see snippet below — the cuda13 tags drop these cards |
-| AMD | `server-rocm` | `devices: ["/dev/kfd", "/dev/dri"]` (no `deploy:` block) |
-| Intel | `server-intel` | `devices: ["/dev/dri"]` (no `deploy:` block) |
-| Any vendor (fallback) | `server-vulkan` | `devices: ["/dev/dri"]` (no `deploy:` block) |
-| No GPU | `server` (CPU) | nothing — the default |
-
-NVIDIA example — change the image tag and uncomment/edit the `deploy:` block
-under `memory-embed`:
+NVIDIA example — change the image tag, uncomment/edit `deploy:`, and add
+`-ngl 99` to `command:`:
 
 ```yaml
 image: ghcr.io/ggml-org/llama.cpp:server-cuda13
@@ -197,32 +193,36 @@ deploy:
         - driver: nvidia
           device_ids: ["0"]        # or the GPU-... UUID from `nvidia-smi -L`
           capabilities: [gpu]
+command:
+  - -ngl
+  - "99"
+  # ...keep the existing --embedding, -m, --host, --port, -c, --parallel flags
 ```
 
-For AMD/Intel/Vulkan, drop the `deploy:` block and add instead:
+AMD/Intel/Vulkan example — drop the `deploy:` block, expose the devices, and
+add `-ngl 99` to `command:`:
 
 ```yaml
 image: ghcr.io/ggml-org/llama.cpp:server-rocm   # or server-intel / server-vulkan
 devices:
   - "/dev/kfd"    # AMD only
   - "/dev/dri"
+command:
+  - -ngl
+  - "99"
+  # ...keep the existing --embedding, -m, --host, --port, -c, --parallel flags
 ```
 
-Notes: the service image is published for `linux/amd64` and `linux/arm64`
-(the arm64 embedder runs CPU-only — no GPU passthrough on most arm64 setups).
-The service is backend-agnostic (`EMBED_URL` is plain HTTP) and vectors
-from the same GGUF model stay valid across backends — switching hardware needs
-**no re-embed**. llama.cpp does not CI-test its GPU images beyond building
-them. You can also run the embedder elsewhere entirely (llama-swap, Ollama, …)
-and set `EMBED_URL` to it, dropping the `memory-embed` service — see
+You can also run the embedder elsewhere entirely (llama-swap, Ollama, …) and
+set `EMBED_URL` to it, dropping the `memory-embed` service — see
 [documentation/embedder.md](documentation/embedder.md).
 
 ## Documentation
 
 - [documentation/configuration.md](documentation/configuration.md) — every
-  setting, host allowlist, API key, markdown/JSON mirror, volumes
+  setting, host allowlist, API key, markdown/JSON mirror, volumes, online backups
 - [documentation/embedder.md](documentation/embedder.md) — model pinning, GPU
-  pinning, external embedders, backend compatibility
+  pinning, external embedders, backend compatibility, re-embedding
 - [documentation/api.md](documentation/api.md) — MCP wiring, REST API, CLI
 - [documentation/dependencies.md](documentation/dependencies.md) — credits
 
@@ -230,7 +230,7 @@ and set `EMBED_URL` to it, dropping the `memory-embed` service — see
 
 ```bash
 uv sync
-uv run pytest        # 84 tests
+uv run pytest        # 103 tests
 ```
 
 ## License

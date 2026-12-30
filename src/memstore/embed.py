@@ -51,13 +51,10 @@ class EmbedderClient:
             raise EmbedderError(
                 f"embedder returned {len(data)} vectors for {len(texts)} texts"
             )
-        try:
-            indices = [d["index"] for d in data]
-        except (KeyError, TypeError) as e:
-            raise EmbedderError(f"embedder response malformed: {e}") from e
-        if any(not isinstance(i, int) or isinstance(i, bool) for i in indices) or sorted(
-            indices
-        ) != list(range(len(texts))):
+        indices = [d["index"] for d in data]
+        if any(not isinstance(i, int) or isinstance(i, bool) for i in indices) or (
+            indices != list(range(len(texts)))
+        ):
             raise EmbedderError("embedder returned duplicate or out-of-range indices")
         vectors = []
         for d in data:
@@ -66,7 +63,10 @@ class EmbedderClient:
             except (KeyError, TypeError) as e:
                 raise EmbedderError(f"embedder response malformed: {e}") from e
             if not isinstance(vec, list) or not vec or not all(
-                isinstance(x, (int, float)) and math.isfinite(x) for x in vec
+                isinstance(x, (int, float))
+                and not isinstance(x, bool)
+                and math.isfinite(x)
+                for x in vec
             ):
                 raise EmbedderError("embedder returned a malformed or non-finite vector")
             vectors.append(vec)

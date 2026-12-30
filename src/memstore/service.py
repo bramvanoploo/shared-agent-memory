@@ -9,6 +9,7 @@ import hmac
 import json
 import os
 import sqlite3
+import tempfile
 import tomllib
 
 import uvicorn
@@ -18,19 +19,21 @@ from mcp.server.transport_security import (
     TransportSecurityMiddleware,
     TransportSecuritySettings,
 )
+from starlette.background import BackgroundTask
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, FileResponse, Response
 from starlette.routing import Route
 
-from memstore.embed import EmbedderError, build_store
+from memstore.embed import EmbedderClient, EmbedderError, build_store
 from memstore.store import EmbeddingDimensionError, Store
 
 _INSTRUCTIONS = (
     "Shared memory across agents (OpenCode, pi, Antigravity). "
-    "Use recall at the start of significant work; remember decisions and conclusions "
-    "with rationale and tags; always pass your agent name as source_agent; "
-    "revise when a decision changes; never store secrets."
+    "Use recall at the start of significant work, list to browse recent entries, "
+    "and get to inspect an entry or its supersession chain; remember decisions "
+    "and conclusions with rationale and tags; always pass your agent name as "
+    "source_agent; revise when a decision changes; never store secrets."
 )
 
 # Host/Origin allowlist for DNS-rebinding protection. Default is loopback
@@ -144,7 +147,7 @@ async def _call(fn, /, *args, **kwargs):
 
 
 def build_mcp(server: MCPServer, store: Store) -> None:
-    """Register the four memory tools on an MCP server."""
+    """Register the six memory tools on an MCP server."""
 
     @server.tool()
     async def remember(
@@ -160,7 +163,8 @@ def build_mcp(server: MCPServer, store: Store) -> None:
         sessions can recall it. Pass rationale (why) and tags (topics). ALWAYS pass
         source_agent with your agent name (e.g. "opencode", "pi", "antigravity") and
         source_session if known. If this replaces an earlier memory, pass its id as
-        supersedes_id. Identical claims are deduplicated automatically."""
+        supersedes_id. Identical claims are deduplicated automatically; close
+        semantic matches are returned under `similar` as non-blocking hints."""
         return await _call(
             store.remember,
             claim,
@@ -219,6 +223,41 @@ def build_mcp(server: MCPServer, store: Store) -> None:
             source_agent=source_agent,
             source_session=source_session,
         )
+
+    @server.tool()
+    async def get(id: int, include_chain: bool = False) -> dict:
+        """Fetch a single memory entry by id without calling the embedder. Pass
+        include_chain=true to include the full supersession history chain."""
+        entry = await _call(store.get, id, include_chain=include_chain)
+        if entry is None:
+            raise ToolError(f"no entry {id}")
+        return entry
+
+    @server.tool(name="list")
+    async def list_entries(
+        limit: int = 20,
+        offset: int = 0,
+        kind: str | None = None,
+        tags: list[str] | None = None,
+        since: str | None = None,
+        source_agent: str | None = None,
+        status: str = "active",
+    ) -> dict:
+        """Browse memory entries without a search query (newest first, no embedder
+        call). Filter by kind, tags, since (ISO-8601), source_agent, or status
+        ('active', 'superseded', 'rejected', or 'all')."""
+        return {
+            "results": await _call(
+                store.list_entries,
+                limit=limit,
+                offset=offset,
+                kind=kind,
+                tags=tags,
+                since=since,
+                source_agent=source_agent,
+                status=status,
+            )
+        }
 
     @server.tool()
     async def forget(id: int) -> dict:
@@ -291,14 +330,18 @@ def create_app(
         build_mcp(mcp_server, store)
 
     async def _json_body(request: Request) -> dict:
+        chunks = bytearray()
         try:
-            raw = await request.body()
+            async for chunk in request.stream():
+                chunks.extend(chunk)
+                if len(chunks) > 1024 * 1024:
+                    raise _BadRequest("request body too large")
+        except _BadRequest:
+            raise
         except Exception:  # noqa: BLE001 — unreadable body is a client error
             raise _BadRequest("request body must be valid JSON")
-        if len(raw) > 1024 * 1024:
-            raise _BadRequest("request body too large")
         try:
-            body = json.loads(raw)
+            body = json.loads(bytes(chunks))
         except (json.JSONDecodeError, UnicodeDecodeError):
             raise _BadRequest("request body must be valid JSON")
         if not isinstance(body, dict):
@@ -313,7 +356,9 @@ def create_app(
         try:
             body = await _json_body(request)
             claim = _req_str(body, "claim")
-            kind = _opt_str(body, "kind") or "decision"
+            kind = _opt_str(body, "kind")
+            if kind is None:
+                kind = "decision"
             supersedes_id = _opt_id(body, "supersedes_id")
             tags = _opt_tags(body, "tags") or []
             result = await run_in_threadpool(
@@ -416,6 +461,88 @@ def create_app(
             return JSONResponse({"error": "internal"}, status_code=500)
         return Response(text, media_type="text/markdown; charset=utf-8")
 
+    async def api_get(request: Request) -> Response:
+        entry_id = request.path_params["entry_id"]
+        raw_chain = request.query_params.get("chain", "").strip().lower()
+        if raw_chain in ("", "0", "false", "no"):
+            include_chain = False
+        elif raw_chain in ("1", "true", "yes"):
+            include_chain = True
+        else:
+            return _bad("chain must be a boolean")
+        try:
+            entry = await run_in_threadpool(
+                store.get, entry_id, include_chain=include_chain
+            )
+        except ValueError as e:
+            return _bad(str(e))
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"error": "internal"}, status_code=500)
+        if entry is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return JSONResponse(entry)
+
+    async def api_list(request: Request) -> Response:
+        try:
+            body = await _json_body(request)
+            limit = body.get("limit", 20)
+            if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
+                raise _BadRequest("limit must be an integer between 1 and 100")
+            offset = body.get("offset", 0)
+            if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+                raise _BadRequest("offset must be a non-negative integer")
+            status = body.get("status", "active")
+            if status is not None and not isinstance(status, str):
+                raise _BadRequest("status must be a string")
+            results = await run_in_threadpool(
+                store.list_entries,
+                limit=limit,
+                offset=offset,
+                kind=_opt_str(body, "kind"),
+                tags=_opt_tags(body, "tags"),
+                since=_opt_str(body, "since"),
+                source_agent=_opt_str(body, "source_agent"),
+                status=status,
+            )
+        except _BadRequest as e:
+            return _bad(e.msg)
+        except ValueError as e:
+            return _bad(str(e))
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"error": "internal"}, status_code=500)
+        return JSONResponse({"results": results})
+
+    async def api_stats(request: Request) -> Response:
+        try:
+            data = await run_in_threadpool(store.stats)
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"error": "internal"}, status_code=500)
+        return JSONResponse(data)
+
+    async def api_backup(request: Request) -> Response:
+        tmp_path: str | None = None
+
+        def _cleanup(path: str) -> None:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+        try:
+            fd, tmp_path = tempfile.mkstemp(suffix=".db")
+            os.close(fd)
+            await run_in_threadpool(store.backup, tmp_path)
+            return FileResponse(
+                tmp_path,
+                media_type="application/vnd.sqlite3",
+                filename="memory-backup.db",
+                background=BackgroundTask(_cleanup, tmp_path),
+            )
+        except Exception:  # noqa: BLE001
+            if tmp_path is not None:
+                _cleanup(tmp_path)
+            return JSONResponse({"error": "internal"}, status_code=500)
+
     # Attach REST routes to the MCP app's own router: mounting it would skip
     # its lifespan (the session manager's task group), breaking /mcp.
     settings = TransportSecuritySettings(
@@ -429,7 +556,11 @@ def create_app(
             Route("/api/recall", api_recall, methods=["POST"]),
             Route("/api/revise", api_revise, methods=["POST"]),
             Route("/api/forget", api_forget, methods=["POST"]),
+            Route("/api/entry/{entry_id:int}", api_get, methods=["GET"]),
+            Route("/api/list", api_list, methods=["POST"]),
+            Route("/api/stats", api_stats, methods=["GET"]),
             Route("/api/export", api_export, methods=["GET"]),
+            Route("/api/backup", api_backup, methods=["GET"]),
         ]
     )
     # The SDK only applies transport security inside /mcp; wrap the whole app
@@ -456,6 +587,16 @@ def main() -> None:
     mirror_format = _setting(cfg, "MEMORY_MIRROR_FORMAT", "mirror_format", str, "md")
     port = _setting(cfg, "MEMORY_PORT", "port", int, 8787)
     allowed_hosts = _allowed_hosts(cfg)
+    # Fail fast on embedder misconfiguration before opening the DB so a typo
+    # in EMBED_DIM never poisons a fresh memory.db on disk.
+    try:
+        probe = EmbedderClient(embed_url, model=embed_model).embed_one("dimension probe")
+    except EmbedderError as e:
+        raise SystemExit(f"embedder unreachable at {embed_url}: {e}")
+    if len(probe) != dim:
+        raise SystemExit(
+            f"embedder returns {len(probe)}-dim vectors but embed_dim={dim}"
+        )
     store = build_store(
         db_path,
         dim=dim,
@@ -464,19 +605,12 @@ def main() -> None:
         mirror_dir=mirror_dir,
         mirror_format=mirror_format,
     )
-    # Fail fast on embedder misconfiguration: probe the real dimension once at
-    # startup instead of discovering it on the first write/recall.
     try:
-        probe = store.embed("dimension probe")
-    except EmbedderError as e:
-        raise SystemExit(f"embedder unreachable at {embed_url}: {e}")
-    if len(probe) != dim:
-        raise SystemExit(
-            f"embedder returns {len(probe)}-dim vectors but embed_dim={dim}"
+        uvicorn.run(
+            create_app(store, allowed_hosts=allowed_hosts), host="0.0.0.0", port=port
         )
-    uvicorn.run(
-        create_app(store, allowed_hosts=allowed_hosts), host="0.0.0.0", port=port
-    )
+    finally:
+        store.close()
 
 
 if __name__ == "__main__":

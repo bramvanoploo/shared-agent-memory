@@ -123,6 +123,8 @@ def t_concurrent_writes():
 
 def t_export():
     req = urllib.request.Request(BASE + "/api/export")
+    if API_KEY:
+        req.add_header("Authorization", "Bearer " + API_KEY)
     with urllib.request.urlopen(req, timeout=30) as resp:
         text = resp.read().decode()
     assert NONCE in text, "export missing selfcheck entries"

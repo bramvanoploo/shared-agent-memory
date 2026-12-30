@@ -3,10 +3,11 @@
 #   docker compose -f docker-compose.example.yml up -d
 #
 # The bundled memory-embed service runs CPU-only on the base image. For a GPU,
-# pick the vendor variant and expose the hardware per README → Hardware;
-# no GPU at all? Point EMBED_URL at any OpenAI-compatible embeddings
-# endpoint you already run (llama-swap, Ollama, ...) and delete the
-# memory-embed service below.
+# pick the vendor variant, expose the hardware, and add `-ngl 99` to command
+# per README → Hardware (table: documentation/embedder.md).
+# Want to use an external embedder instead? Point EMBED_URL at any
+# OpenAI-compatible embeddings endpoint you already run (llama-swap,
+# Ollama, ...) and delete the memory-embed service below.
 # One-time model download for the bundled embedder (~639 MB):
 #   bash scripts/download-model.sh ./models
 

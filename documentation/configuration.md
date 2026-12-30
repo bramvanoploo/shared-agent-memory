@@ -88,3 +88,20 @@ The key is env-var only — it never goes in the TOML config file.
 
 On a NAS, point this at your appdata directory (e.g. edit the `volumes:` line
 in `compose.yaml`, or symlink `./data` to it).
+
+## Backups
+
+Copying `memory.db` directly while the service runs in WAL mode can capture an
+inconsistent file. Use the online backup endpoint instead — it calls Python's
+`sqlite3.Connection.backup()` under the store lock for a consistent snapshot
+with zero downtime (protected by `MEMORY_API_KEY` and the host allowlist):
+
+```bash
+MEMORY_URL=http://YOUR_SERVER:8787 bin/mem backup ./memory-backup.db
+# or via curl:
+curl -H "Authorization: Bearer $MEMORY_API_KEY" \
+  http://YOUR_SERVER:8787/api/backup -o memory-backup.db
+```
+
+`bin/mem backup` writes to a temporary file and atomically renames it on
+success.
