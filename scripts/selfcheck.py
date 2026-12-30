@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end selfcheck against a live memory-service. Stdlib only.
+"""End-to-end selfcheck against a live shared-agent-memory deployment. Stdlib only.
 
 Usage: python3 scripts/selfcheck.py [BASE_URL]   (default http://127.0.0.1:8787)
 Exercises: health, remember, recall (Dutch + English paraphrase), dedup,

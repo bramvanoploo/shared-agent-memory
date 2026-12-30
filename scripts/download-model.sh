@@ -3,11 +3,11 @@
 # Repo/file verified via the Hugging Face API on 2026-12-30:
 #   Qwen/Qwen3-Embedding-0.6B-GGUF (official, 354k downloads)
 #   Qwen3-Embedding-0.6B-Q8_0.gguf — 639 MB, sha256 below (HF lfs oid)
-# Default destination is appdata (writable by bram, snapshotted with the DB);
-# /mnt/scratch/ai-models is root-only.
+# Default destination is ./models (repo root), matching the compose mount;
+# pass your own path as $1 to store models elsewhere.
 set -euo pipefail
 
-DEST="${1:-/mnt/storage1/appdata/memory-service/models}"
+DEST="${1:-./models}"
 URL="https://huggingface.co/Qwen/Qwen3-Embedding-0.6B-GGUF/resolve/main/Qwen3-Embedding-0.6B-Q8_0.gguf"
 FILE="$DEST/Qwen3-Embedding-0.6B-Q8_0.gguf"
 SHA256="06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"

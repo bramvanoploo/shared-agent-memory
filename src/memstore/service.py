@@ -246,7 +246,7 @@ def create_app(
     """Build the app: /mcp (streamable-HTTP), /api/* REST, /health — all behind
     the MCP transport-security checks (Host/Origin allowlist, POST Content-Type)."""
     if mcp_server is None:
-        mcp_server = MCPServer("memory-service", instructions=_INSTRUCTIONS)
+        mcp_server = MCPServer("shared-agent-memory", instructions=_INSTRUCTIONS)
         build_mcp(mcp_server, store)
 
     async def _json_body(request: Request) -> dict:

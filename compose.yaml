@@ -1,4 +1,4 @@
-# Central memory service + always-on embedder on the idle P2200.
+# Shared agent memory service + always-on embedder on the idle P2200.
 #
 # IMPORTANT: memory-embed must stay on the CUDA 12 image (tag `server-cuda`,
 # built from .devops/cuda.Dockerfile with CUDA 12.8.1, all supported archs).
@@ -20,7 +20,7 @@ services:
               device_ids: ["GPU-27cc70aa-8acc-067a-468e-e79396f9b563"]  # Quadro P2200
               capabilities: [gpu]
     volumes:
-      - /mnt/storage1/appdata/memory-service/models:/models:ro
+      - ./models:/models:ro
     ports:
       - "8921:8080"
     # Image entrypoint is already /app/llama-server — no binary name here.
@@ -45,12 +45,12 @@ services:
       retries: 10
       start_period: 30s
 
-  memory-service:
+  shared-agent-memory:
     image: ghcr.io/bramvanoploo/shared-agent-memory:latest
     build:
       context: .
       dockerfile: deploy/Dockerfile
-    container_name: memory-service
+    container_name: shared-agent-memory
     restart: unless-stopped
     ports:
       - "8787:8787"

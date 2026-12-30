@@ -1,1 +1,1 @@
-"""Central memory service store package."""
+"""Shared agent memory store package."""
