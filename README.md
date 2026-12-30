@@ -1,0 +1,154 @@
+# shared-agent-memory
+
+One shared memory for all your AI agents. OpenCode, pi, Antigravity, or anything
+that speaks MCP — every agent recalls and records into the same store, so a
+decision made in one session is available to the next, on any machine, to any
+agent.
+
+- **One brain, many agents.** A single SQLite database serves every agent via
+  MCP (streamable HTTP) and a small REST API.
+- **Provenance built in.** Every entry records which agent and session wrote
+  it, plus optional rationale and tags.
+- **Supersession, not deletion-by-overwrite.** When a decision changes, `revise`
+  creates a successor entry and flips the old one to `superseded` — history stays
+  queryable, nothing is silently lost.
+- **Hybrid recall.** Vector search (local embeddings) fused with FTS5 keyword
+  search via RRF, so both semantic and exact-match queries work.
+- **Dedup on write.** Identical claims (normalized hash) from different agents
+  collapse to one entry instead of drifting into contradictions.
+- **Self-hosted, LAN-first.** No cloud, no telemetry. Embeddings are computed by
+  your own embedder. Auth is out of scope for v1 — keep it on a LAN or behind
+  WireGuard/Tailscale.
+
+## Quick start
+
+You need Docker and a GPU (or any machine) that can run an embeddings model.
+
+```bash
+git clone https://github.com/bramvanoploo/shared-agent-memory
+cd shared-agent-memory
+
+# 1. One-time: download the embedding model (~639 MB) into ./models
+bash scripts/download-model.sh ./models
+
+# 2. (Optional) configure — everything has sane defaults
+mkdir -p config data
+cp config.example.toml config/config.toml
+$EDITOR config/config.toml   # set allowed_hosts to your server's address
+
+# 3. Start the service + embedder
+sudo docker compose up -d
+```
+
+The service listens on `http://localhost:8787` (MCP at `/mcp`, REST at `/api/*`,
+health at `/health`).
+
+### Pull-only deployment (no build)
+
+The image is published to GHCR on version tags:
+
+```bash
+docker pull ghcr.io/bramvanoploo/shared-agent-memory:latest
+```
+
+The compose file already references it (`image:` + `build:` fallback), so
+`docker compose pull && docker compose up -d` uses the published image;
+`docker compose up -d --build` builds locally instead.
+
+> **Note:** after the first publish, set the GHCR package visibility to
+> *Public* (GitHub → your package → Package settings) so others can pull it.
+
+## Configuration
+
+Settings resolve as: **environment variable → `config/config.toml` → built-in
+default.** The config file is optional; env vars let you retune a running
+deployment without rebuilding.
+
+| Setting        | Config key      | Env var               | Default                  |
+|----------------|-----------------|-----------------------|--------------------------|
+| Database path  | `db_path`       | `MEMORY_DB`           | `/data/memory.db`        |
+| Embedder URL   | `embed_url`     | `EMBED_URL`           | `http://127.0.0.1:8921`  |
+| Embedder model | `embed_model`   | `EMBED_MODEL`         | `qwen3-embedding-0.6b`   |
+| Embed dim      | `embed_dim`     | `EMBED_DIM`           | `1024`                   |
+| Listen port    | `port`          | `MEMORY_PORT`         | `8787`                   |
+| Host allowlist | `allowed_hosts` | `MEMORY_ALLOWED_HOSTS`| loopback only            |
+| Config path    | —               | `MEMORY_CONFIG`       | `/config/config.toml`    |
+
+**Host allowlist (important):** the service rejects requests whose `Host`/`Origin`
+headers don't match an allowlisted host — DNS-rebinding protection. The default
+is loopback-only, which is right for local use. For a LAN deployment, add the
+address clients actually use, in **both** bare and `host:*` form (MCP clients
+send `Host` with and without the port):
+
+```toml
+allowed_hosts = ["192.168.1.50", "192.168.1.50:*"]
+```
+
+The service probes the embedder's real vector dimension once at startup and
+refuses to start on a mismatch, so a wrong `embed_dim` fails loudly, not subtly.
+
+## Volumes
+
+| Container path | Host path (compose default) | Purpose                    |
+|----------------|-----------------------------|----------------------------|
+| `/config`      | `./config` (read-only)      | optional `config.toml`     |
+| `/data`        | `./data`                    | SQLite database + state    |
+
+On a NAS, point these at your appdata directory (e.g. edit the `volumes:` lines
+in `compose.yaml`, or symlink `./data` to it).
+
+## Wiring up an agent (MCP)
+
+Point any MCP client at the streamable-HTTP endpoint. Example for OpenCode
+(`~/.config/opencode/opencode.json`):
+
+```json
+{
+  "mcp": {
+    "memory": {
+      "type": "remote",
+      "url": "http://YOUR_SERVER:8787/mcp"
+    }
+  }
+}
+```
+
+The four tools are `remember`, `recall`, `revise`, and `forget`. Agents should
+pass their name as `source_agent` and record *why* something changed, not just
+what.
+
+## REST API
+
+```
+POST /api/remember   {claim, kind?, rationale?, source_agent?, source_session?, supersedes_id?, tags?}
+POST /api/recall     {query, limit?, include_superseded?, ...}
+POST /api/revise     {id, claim?, rationale?, tags?, status?}
+POST /api/forget     {id}
+GET  /api/export     → Markdown dump of all entries
+GET  /health
+```
+
+A stdlib-only CLI wraps these: `MEMORY_URL=http://YOUR_SERVER:8787 bin/mem --help`.
+
+## Embedder
+
+The service needs an OpenAI-compatible embeddings endpoint. The bundled compose
+runs [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server
+--embedding` with **Qwen3-Embedding-0.6B** (multilingual, 1024-dim) pinned to an
+idle GPU. `EMBED_URL` can point at any compatible server instead (e.g. an
+existing llama-swap or Ollama instance), in which case drop the `memory-embed`
+service from the compose file.
+
+> If you run on older NVIDIA cards (Pascal/sm_61), use the CUDA 12 `server-cuda`
+> image tag — the `cuda13` tags drop Pascal support.
+
+## Development
+
+```bash
+uv sync
+uv run pytest        # 54 tests
+```
+
+## License
+
+GPL-2.0 — see [LICENSE](LICENSE).

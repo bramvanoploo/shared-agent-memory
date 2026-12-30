@@ -1,0 +1,76 @@
+# Central memory service + always-on embedder on the idle P2200.
+#
+# IMPORTANT: memory-embed must stay on the CUDA 12 image (tag `server-cuda`,
+# built from .devops/cuda.Dockerfile with CUDA 12.8.1, all supported archs).
+# The `cuda13` tags drop Pascal (sm_61) — the P2200 would fail to init CUDA.
+#
+# Deploy (from a copy of this repo on the NAS):
+#   bash scripts/download-model.sh            # as bram, one-time
+#   sudo docker compose up -d --build         # user step (docker needs sudo)
+services:
+  memory-embed:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: memory-embed
+    restart: unless-stopped
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["GPU-27cc70aa-8acc-067a-468e-e79396f9b563"]  # Quadro P2200
+              capabilities: [gpu]
+    volumes:
+      - /mnt/storage1/appdata/memory-service/models:/models:ro
+    ports:
+      - "8921:8080"
+    # Image entrypoint is already /app/llama-server — no binary name here.
+    command:
+      - --embedding
+      - -m
+      - /models/Qwen3-Embedding-0.6B-Q8_0.gguf
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8080"
+      - -ngl
+      - "99"
+      - -c
+      - "2048"
+      - --parallel
+      - "1"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  memory-service:
+    image: ghcr.io/bramvanoploo/shared-agent-memory:latest
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    container_name: memory-service
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      # Config file (optional): put a config.toml here, or rely on env vars.
+      - ./config:/config:ro
+      # Database + any state: survives on the mounted volume.
+      - ./data:/data
+    environment:
+      # LAN clients reach the service via this host's address; add it to the
+      # Host allowlist (bare + :port form). Adjust to your deployment address.
+      MEMORY_ALLOWED_HOSTS: 10.0.0.200,10.0.0.200:*
+      EMBED_URL: http://memory-embed:8080
+      EMBED_MODEL: qwen3-embedding-0.6b
+    depends_on:
+      memory-embed:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8787/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s

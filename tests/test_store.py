@@ -1,0 +1,216 @@
+import pytest
+
+
+def test_remember_returns_active_id(store):
+    r = store.remember(
+        "We decided to run the memory service on port 8787.",
+        rationale="llama-swap owns 9292",
+        tags=["homelab"],
+    )
+    assert r["status"] == "active" and isinstance(r["id"], int) and r["deduplicated"] is False
+
+
+def test_recall_exact_keyword(store):
+    store.remember("The embedder model is Qwen3-Embedding-0.6B pinned on the P2200.")
+    hits = store.recall("P2200 embedder")
+    assert hits and "P2200" in hits[0]["claim"]
+
+
+def test_recall_vector_only_planted(store):
+    # "recall probe" embeds identically to "homelab memory" but shares no FTS tokens
+    store.remember("homelab memory", source_ref="planted")
+    store.remember("kitchen sink", source_ref="planted2")
+    hits = store.recall("recall probe")
+    assert hits and hits[0]["source_ref"] == "planted"
+
+
+def test_rrf_fusion_combines_both_paths(store):
+    store.remember("recall probe keyword hit", source_ref="fts-only")
+    store.remember("homelab memory", source_ref="vec-only")
+    hits = store.recall("recall probe")
+    assert {h["source_ref"] for h in hits} == {"fts-only", "vec-only"}
+    scores = [h["score"] for h in hits]
+    assert scores == sorted(scores, reverse=True)
+
+
+def test_dimension_mismatch_raises(tmp_path):
+    from memstore.store import EmbeddingDimensionError, Store
+
+    s = Store(tmp_path / "dim.db", lambda t: [0.1, 0.2], dim=8)
+    try:
+        with pytest.raises(EmbeddingDimensionError):
+            s.remember("wrong-sized embedding")
+    finally:
+        s.close()
+
+
+def test_dedup_same_claim(store):
+    a = store.remember(
+        "We use SQLite for memory.", rationale="single file", source_agent="opencode"
+    )
+    b = store.remember(
+        "we  use SQLITE for memory.", rationale="simpler ops", source_agent="pi"
+    )
+    assert b["id"] == a["id"] and b["deduplicated"] is True
+    row = store.recall("SQLite")[0]
+    assert row["source_agent"] == "opencode"  # first provenance wins
+    assert row["rationale"] == "single file"  # existing non-empty rationale kept
+
+
+def test_dedup_fills_empty_fields(store):
+    store.remember("Decision X stands.")
+    r = store.remember(
+        "decision x stands.", rationale="added later", tags=["a"], source_agent="pi"
+    )
+    assert r["deduplicated"] is True
+    hits = store.recall("Decision X")
+    assert hits[0]["rationale"] == "added later" and "a" in hits[0]["tags"]
+
+
+def test_supersession_remember(store):
+    old = store.remember("We use Qdrant.", kind="decision", tags=["storage"])
+    new = store.remember("We use SQLite instead.", supersedes_id=old["id"])
+    hits = store.recall("Qdrant")  # default: active only
+    assert all(h["id"] != old["id"] for h in hits)
+    all_hits = store.recall("Qdrant", include_superseded=True)
+    by_id = {h["id"]: h for h in all_hits}
+    assert by_id[old["id"]]["status"] == "superseded"
+    assert by_id[new["id"]]["supersedes_id"] == old["id"]
+
+
+def test_revise_content_creates_successor(store):
+    old = store.remember(
+        "Original claim.", kind="fact", tags=["t1"], source_agent="opencode"
+    )
+    r = store.revise(
+        old["id"], claim="Revised claim.", rationale="changed", source_agent="pi"
+    )
+    assert r["created"] is True and r["id"] != old["id"]
+    succ = next(
+        h for h in store.recall("Revised claim", include_superseded=True) if h["id"] == r["id"]
+    )
+    assert succ["supersedes_id"] == old["id"]
+    assert succ["kind"] == "fact" and succ["tags"] == ["t1"]  # inherited
+    assert succ["source_agent"] == "pi"  # revising caller recorded
+    oldrow = next(
+        h for h in store.recall("Original claim", include_superseded=True) if h["id"] == old["id"]
+    )
+    assert oldrow["status"] == "superseded"
+
+
+def test_revise_status_only_in_place(store):
+    old = store.remember("Rejected idea.")
+    r = store.revise(old["id"], status="rejected")
+    assert r["created"] is False and r["id"] == old["id"]
+    assert store.recall("Rejected idea") == []
+    assert store.recall("Rejected idea", include_superseded=True)[0]["status"] == "rejected"
+
+
+def test_forget_nulls_successor_pointer(store):
+    old = store.remember("Old.")
+    new = store.remember("New.", supersedes_id=old["id"])
+    assert store.forget(old["id"]) is True
+    assert store.forget(old["id"]) is False  # unknown id
+    succ = [h for h in store.recall("New.", include_superseded=True) if h["id"] == new["id"]]
+    assert succ and succ[0]["supersedes_id"] is None
+
+
+def test_recall_empty_store(store):
+    assert store.recall("anything") == []
+
+
+def test_tags_filter(store):
+    store.remember("tagged thing", tags=["homelab", "ai"])
+    assert store.recall("tagged thing", tags=["homelab"])
+    assert store.recall("tagged thing", tags=["other"]) == []
+
+
+def test_concurrent_writers(store):
+    import threading
+
+    errs = []
+
+    def w(i):
+        try:
+            store.remember(f"concurrent claim {i}" * 3)
+        except Exception as e:  # noqa: BLE001
+            errs.append(e)
+
+    ts = [threading.Thread(target=w, args=(i,)) for i in range(4)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    assert not errs  # no "database is locked"
+
+
+def test_export_markdown(store, tmp_path):
+    old = store.remember("Legacy decision.", kind="decision")
+    store.remember("New decision.", supersedes_id=old["id"], tags=["a"])
+    path = tmp_path / "export.md"
+    n = store.export_markdown(path)
+    assert n == 2
+    text = path.read_text()
+    assert "Legacy decision." in text and "supersedes #" in text
+
+
+def test_normalize_since_forms():
+    from memstore.store import _normalize_since
+
+    assert _normalize_since("2026-01-01T00:00:00Z") == "2026-01-01T00:00:00+00:00"
+    assert _normalize_since("2026-01-01") == "2026-01-01T00:00:00+00:00"
+    assert _normalize_since("2026-01-01T02:00:00+02:00") == "2026-01-01T00:00:00+00:00"
+    assert _normalize_since("2026-01-01T00:00:00") == "2026-01-01T00:00:00+00:00"
+    with pytest.raises(ValueError):
+        _normalize_since("not-a-date")
+
+
+def test_since_filter_date_only(store):
+    store.remember("dated entry")
+    assert store.recall("dated entry", since="1999-01-01")  # past: included
+    assert store.recall("dated entry", since="2099-01-01") == []  # future: excluded
+
+
+def test_tag_list_deduplicated(store):
+    store.remember("taggy entry", tags=["a", "a", "b"])
+    assert store.recall("taggy entry")[0]["tags"] == ["a", "b"]
+
+
+def test_remember_rejects_empty_claim(store):
+    with pytest.raises(ValueError):
+        store.remember("   ")
+    with pytest.raises(ValueError):
+        store.remember(None)
+
+
+def test_revise_validation_errors(store):
+    old = store.remember("original wording.")
+    with pytest.raises(ValueError):
+        store.revise(old["id"], status="bogus")
+    with pytest.raises(ValueError):
+        store.revise(old["id"], claim="new.", status="active")
+    with pytest.raises(ValueError):
+        store.revise(old["id"], claim="  ")
+    with pytest.raises(LookupError):
+        store.revise(999999)
+
+
+def test_recall_skips_embedder_when_nothing_to_search(tmp_path):
+    calls = []
+
+    def embed(text):
+        calls.append(text)
+        return [0.1] * 8
+
+    from memstore.store import Store
+
+    s = Store(tmp_path / "skip.db", embed, dim=8)
+    try:
+        assert s.recall("anything") == []  # empty store
+        assert s.recall("   ") == []  # no FTS tokens
+        assert calls == []
+        s.remember("something stored")
+        assert calls == ["something stored"]  # remember embeds
+        calls.clear()
+        assert s.recall("anything")  # non-empty store embeds again
+        assert calls == ["anything"]
+    finally:
+        s.close()
