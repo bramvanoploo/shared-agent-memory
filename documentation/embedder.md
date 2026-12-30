@@ -35,7 +35,8 @@ how to apply each in the compose file), then expose the hardware:
 
 GPU variants need `-ngl 99` in the command (offload layers to the GPU); the base
 image runs without it. llama.cpp does not CI-test its GPU images beyond
-building them.
+building them. The memory service image itself is multi-arch
+(`linux/amd64` + `linux/arm64`); on arm64 the bundled embedder runs CPU-only.
 
 ## Pinning a GPU (optional)
 
