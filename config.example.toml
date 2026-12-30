@@ -35,3 +35,7 @@ port = 8787
 # clients send Host with and without the port.
 #   allowed_hosts = ["192.168.1.50", "192.168.1.50:*"]
 # Equivalent env var (comma-separated): MEMORY_ALLOWED_HOSTS=192.168.1.50,192.168.1.50:*
+
+# Optional API key (bearer-token auth): env var only, deliberately never in
+# this file. Set MEMORY_API_KEY in the container environment (compose
+# `environment:` or `docker run -e`). Generate one with: openssl rand -hex 32

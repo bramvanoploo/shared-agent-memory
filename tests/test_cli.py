@@ -10,8 +10,8 @@ import pytest
 CLI = os.path.join(os.path.dirname(__file__), "..", "bin", "mem")
 
 
-@pytest.fixture
-def server_url(store):
+def _serve(store):
+    """Real uvicorn server on an ephemeral port; returns (server, thread, url)."""
     import uvicorn
 
     from memstore.service import create_app
@@ -26,7 +26,23 @@ def server_url(store):
         time.sleep(0.05)
     assert srv.started
     port = srv.servers[0].sockets[0].getsockname()[1]
-    yield f"http://127.0.0.1:{port}"
+    return srv, thread, f"http://127.0.0.1:{port}"
+
+
+@pytest.fixture
+def server_url(store):
+    srv, thread, url = _serve(store)
+    yield url
+    srv.should_exit = True
+    thread.join(timeout=5)
+
+
+@pytest.fixture
+def keyed_url(store, monkeypatch):
+    """server_url, but the service is built with MEMORY_API_KEY set."""
+    monkeypatch.setenv("MEMORY_API_KEY", "s3cret")
+    srv, thread, url = _serve(store)
+    yield url
     srv.should_exit = True
     thread.join(timeout=5)
 
@@ -112,3 +128,26 @@ def test_cli_non_json_response_fails_one_line():
         assert r.stderr.startswith("mem:")
     finally:
         srv.shutdown()
+
+
+def test_cli_api_key(keyed_url):
+    """Service built with MEMORY_API_KEY: the CLI must send it as a Bearer token."""
+
+    def run_cli(extra_env=None):
+        # keyed_url's monkeypatch put MEMORY_API_KEY in os.environ; strip it for
+        # the no-key case so the subprocess really sends no Authorization header.
+        env = {k: v for k, v in os.environ.items() if k != "MEMORY_API_KEY"}
+        env["MEMORY_URL"] = keyed_url
+        env.update(extra_env or {})
+        return subprocess.run(
+            [sys.executable, CLI, "remember", "--claim", "keyed write."],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+
+    r = run_cli()
+    assert r.returncode == 1 and "401" in r.stderr
+    r = run_cli({"MEMORY_API_KEY": "s3cret"})
+    assert r.returncode == 0 and "remembered #" in r.stdout

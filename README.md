@@ -17,8 +17,8 @@ agent.
 - **Dedup on write.** Identical claims (normalized hash) from different agents
   collapse to one entry instead of drifting into contradictions.
 - **Self-hosted, LAN-first.** No cloud, no telemetry. Embeddings are computed by
-  your own embedder. Auth is out of scope for v1 — keep it on a LAN or behind
-  WireGuard/Tailscale.
+  your own embedder. Optional API-key auth for when you expose it beyond a
+  trusted LAN — otherwise keep it on a LAN or behind WireGuard/Tailscale.
 
 ## Quick start
 
@@ -43,15 +43,24 @@ health at `/health`).
 
 ### Pull-only deployment (no build)
 
+A ready-to-run example for the published image lives in
+[docker-compose.example.yml](docker-compose.example.yml) — it runs the GHCR
+image plus the bundled embedder:
+
+```bash
+bash scripts/download-model.sh ./models                        # one-time, ~639 MB
+docker compose -f docker-compose.example.yml up -d
+```
+
+Set `MEMORY_ALLOWED_HOSTS` in it to the address your clients use (the built-in
+allowlist is loopback only), or point `EMBED_URL` at an embeddings server you
+already run and drop the bundled one.
+
 The image is published to GHCR on version tags:
 
 ```bash
 docker pull ghcr.io/bramvanoploo/shared-agent-memory:latest
 ```
-
-The compose file already references it (`image:` + `build:` fallback), so
-`docker compose pull && docker compose up -d` uses the published image;
-`docker compose up -d --build` builds locally instead.
 
 > **Note:** after the first publish, set the GHCR package visibility to
 > *Public* (GitHub → your package → Package settings) so others can pull it.
@@ -75,6 +84,7 @@ over it.
 | Embed dim      | `embed_dim`     | `EMBED_DIM`           | `1024`                   |
 | Listen port    | `port`          | `MEMORY_PORT`         | `8787`                   |
 | Host allowlist | `allowed_hosts` | `MEMORY_ALLOWED_HOSTS`| loopback only            |
+| API key (optional) | —           | `MEMORY_API_KEY`      | none — service is open   |
 | Config path    | —               | `MEMORY_CONFIG`       | `/config/config.toml`    |
 
 **Host allowlist (important):** the service rejects requests whose `Host`/`Origin`
@@ -86,6 +96,36 @@ send `Host` with and without the port):
 ```toml
 allowed_hosts = ["192.168.1.50", "192.168.1.50:*"]
 ```
+
+### API key (optional)
+
+By default the service is open — fine on a trusted LAN or behind
+WireGuard/Tailscale. To require a bearer token, set `MEMORY_API_KEY` in the
+compose environment (or `docker run -e`). Generate a key with:
+
+```bash
+openssl rand -hex 32
+```
+
+With a key set, every request except `/health` must carry
+`Authorization: Bearer <key>`:
+
+```bash
+curl -H "Authorization: Bearer $MEMORY_API_KEY" http://YOUR_SERVER:8787/api/export
+MEMORY_API_KEY=<key> bin/mem recall "anything"
+```
+
+MCP clients send the same header — in OpenCode (`opencode.json`):
+
+```json
+"memory": {
+  "type": "remote",
+  "url": "http://YOUR_SERVER:8787/mcp",
+  "headers": { "Authorization": "Bearer {env:MEMORY_API_KEY}" }
+}
+```
+
+The key is env-var only — it never goes in the TOML config file.
 
 The service probes the embedder's real vector dimension once at startup and
 refuses to start on a mismatch, so a wrong `embed_dim` fails loudly, not subtly.
@@ -148,7 +188,7 @@ service from the compose file.
 
 ```bash
 uv sync
-uv run pytest        # 54 tests
+uv run pytest        # 59 tests
 ```
 
 ## License

@@ -1,0 +1,70 @@
+# Example: run the published image — no build step needed.
+#
+#   docker compose -f docker-compose.example.yml up -d
+#
+# The bundled memory-embed service expects an NVIDIA GPU. No GPU? Point
+# EMBED_URL at any OpenAI-compatible embeddings endpoint you already run
+# (llama-swap, Ollama, ...) and delete the memory-embed service below.
+# One-time model download for the bundled embedder (~639 MB):
+#   bash scripts/download-model.sh ./models
+
+services:
+  memory-embed:
+    # CUDA 12 tag on purpose: the cuda13 tags drop Pascal (sm_61) support.
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: memory-embed
+    restart: unless-stopped
+    # Uncomment if you have an NVIDIA GPU (device IDs: `nvidia-smi -L`):
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           device_ids: ["0"]
+    #           capabilities: [gpu]
+    volumes:
+      - ./models:/models:ro
+    ports:
+      - "8921:8080" # optional: expose the embedder on the host
+    command:
+      - --embedding
+      - -m
+      - /models/Qwen3-Embedding-0.6B-Q8_0.gguf
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8080"
+      - -ngl
+      - "99"
+      - -c
+      - "2048"
+      - --parallel
+      - "1"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  shared-agent-memory:
+    image: ghcr.io/bramvanoploo/shared-agent-memory:latest
+    container_name: shared-agent-memory
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      - ./data:/data
+    environment:
+      # LAN clients reach the service via this host's address; the built-in
+      # allowlist is loopback only. List the bare host and the host:* form.
+      MEMORY_ALLOWED_HOSTS: localhost,localhost:*
+      # MEMORY_ALLOWED_HOSTS: 192.168.1.50,192.168.1.50:*   # <- your server
+      EMBED_URL: http://memory-embed:8080
+      EMBED_MODEL: qwen3-embedding-0.6b
+      # Optional: require `Authorization: Bearer <key>` on every request
+      # except /health. Generate one with: openssl rand -hex 32
+      # MEMORY_API_KEY: change-me
+    depends_on:
+      memory-embed:
+        condition: service_healthy

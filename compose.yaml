@@ -46,7 +46,9 @@ services:
       start_period: 30s
 
   shared-agent-memory:
-    image: ghcr.io/bramvanoploo/shared-agent-memory:latest
+    # Built from source on purpose: `git pull && docker compose up -d --build`
+    # on the deploy host picks up changes directly. The GHCR image (published
+    # on v* tags) is for people who want to run without a build step.
     build:
       context: .
       dockerfile: deploy/Dockerfile
@@ -63,6 +65,9 @@ services:
       MEMORY_ALLOWED_HOSTS: 10.0.0.200,10.0.0.200:*
       EMBED_URL: http://memory-embed:8080
       EMBED_MODEL: qwen3-embedding-0.6b
+      # Optional: require `Authorization: Bearer <key>` on every request
+      # except /health. Generate one with: openssl rand -hex 32
+      # MEMORY_API_KEY: change-me
     depends_on:
       memory-embed:
         condition: service_healthy

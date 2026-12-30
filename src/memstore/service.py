@@ -5,6 +5,7 @@ share one Store instance. Store calls run in a threadpool so blocking
 SQLite/embedder work never stalls the event loop.
 """
 
+import hmac
 import os
 import sqlite3
 import tomllib
@@ -87,6 +88,29 @@ class _TransportSecurity:
             )
             if error is not None:
                 await error(scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
+class _ApiKey:
+    """Optional bearer-token auth. When MEMORY_API_KEY is set, every request
+    except /health (which container healthchecks poll) must carry
+    `Authorization: Bearer <key>`; anything else gets a 401."""
+
+    def __init__(self, app, api_key: str):
+        self.app = app
+        self.expected = ("Bearer " + api_key).encode()
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope["path"] != "/health":
+            auth = next(
+                (v for k, v in scope["headers"] if k.lower() == b"authorization"),
+                b"",
+            )
+            if not hmac.compare_digest(auth, self.expected):
+                await JSONResponse({"error": "unauthorized"}, status_code=401)(
+                    scope, receive, send
+                )
                 return
         await self.app(scope, receive, send)
 
@@ -381,7 +405,12 @@ def create_app(
     )
     # The SDK only applies transport security inside /mcp; wrap the whole app
     # so /api/* and /health get the same Host/Origin/Content-Type checks.
-    return _TransportSecurity(app, TransportSecurityMiddleware(settings))
+    app = _TransportSecurity(app, TransportSecurityMiddleware(settings))
+    # Optional bearer-token auth (env var only — never in the TOML config).
+    api_key = os.environ.get("MEMORY_API_KEY", "")
+    if api_key:
+        app = _ApiKey(app, api_key)
+    return app
 
 
 def main() -> None:

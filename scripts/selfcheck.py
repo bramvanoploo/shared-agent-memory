@@ -16,6 +16,7 @@ import urllib.request
 import uuid
 
 BASE = (sys.argv[1] if len(sys.argv) > 1 else os.environ.get("MEMORY_URL", "http://127.0.0.1:8787")).rstrip("/")
+API_KEY = os.environ.get("MEMORY_API_KEY", "")
 NONCE = uuid.uuid4().hex[:8]
 created_ids = []  # everything we create, cleaned up at the end
 failures = 0
@@ -26,6 +27,8 @@ def call(method, path, payload=None):
     req = urllib.request.Request(BASE + path, data=data, method=method)
     if data is not None:
         req.add_header("Content-Type", "application/json")
+    if API_KEY:
+        req.add_header("Authorization", "Bearer " + API_KEY)
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read())
 
