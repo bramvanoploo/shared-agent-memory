@@ -7,9 +7,9 @@ WORKDIR /app
 COPY pyproject.toml requirements.txt ./
 COPY src/ src/
 RUN pip install --no-cache-dir -r requirements.txt && pip install --no-cache-dir --no-deps .
-RUN groupadd -g 3000 app && useradd -u 3000 -g app -M -s /usr/sbin/nologin app \
-    && mkdir -p /data && chown 3000:3000 /data
-USER 3000
+RUN groupadd -g 1000 app && useradd -u 1000 -g app -M -s /usr/sbin/nologin app \
+    && mkdir -p /data && chown 1000:1000 /data
+USER 1000
 ENV MEMORY_DB=/data/memory.db \
     MEMORY_CONFIG=/config/config.toml \
     EMBED_URL=http://memory-embed:8080 \
