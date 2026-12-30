@@ -73,8 +73,8 @@ GHCR image (`ghcr.io/bramvanoploo/shared-agent-memory:latest`).
 ## The compose file
 
 This is the repo's `compose.yaml`, verbatim — already in your clone if you
-followed the steps above. The default embedder image is CUDA 12; for other
-hardware see [Hardware](#hardware) below.
+followed the steps above. The default embedder image is the base CPU variant;
+for GPU hardware see [Hardware](#hardware) below.
 
 <!-- keep in sync with compose.yaml -->
 ```yaml
@@ -83,15 +83,15 @@ hardware see [Hardware](#hardware) below.
 # The values below are placeholders — replace them with your own (host
 # allowlist, GPU device id). See the README for every setting.
 #
-# IMPORTANT: memory-embed must stay on the CUDA 12 image (tag `server-cuda`).
-# The `cuda13` tags drop Pascal (sm_61) — such GPUs fail to init CUDA.
+# The default embedder image is the base CPU variant (`server`). For a GPU,
+# pick the vendor variant and add `-ngl` back — README → Hardware.
 #
 # Deploy (from a clone of this repo on the deploy host):
 #   bash scripts/download-model.sh ./models   # one-time
 #   docker compose up -d --build
 services:
   memory-embed:
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    image: ghcr.io/ggml-org/llama.cpp:server
     container_name: memory-embed
     restart: unless-stopped
     # Optional GPU pinning. Left out by default: the container then gets no
@@ -122,8 +122,6 @@ services:
       - "0.0.0.0"
       - --port
       - "8080"
-      - -ngl
-      - "99"
       - -c
       - "2048"
       - --parallel
@@ -175,17 +173,17 @@ services:
 
 The embedder runs on your hardware — pick the llama.cpp image variant that
 matches your GPU (or none), and change two things in the compose file: the
-`image:` line and how the hardware is exposed. GPU variants also need `-ngl 99`
-kept in the command (offload layers); the CPU image runs without it.
+`image:` line and how the hardware is exposed. GPU variants need `-ngl 99`
+added to the command (offload layers); the default runs without it.
 
 | Hardware | Image | Apply in the compose file |
 |----------|-------|---------------------------|
 | NVIDIA, modern (Turing/sm_75+) | `server-cuda13` | see snippet below |
-| NVIDIA, older (Pascal sm_61 / Volta sm_70) | `server-cuda` (CUDA 12, the default) | see snippet below — the cuda13 tags drop these cards |
+| NVIDIA, older (Pascal sm_61 / Volta sm_70) | `server-cuda` (CUDA 12) | see snippet below — the cuda13 tags drop these cards |
 | AMD | `server-rocm` | `devices: ["/dev/kfd", "/dev/dri"]` (no `deploy:` block) |
 | Intel | `server-intel` | `devices: ["/dev/dri"]` (no `deploy:` block) |
 | Any vendor (fallback) | `server-vulkan` | `devices: ["/dev/dri"]` (no `deploy:` block) |
-| No GPU | `server` (CPU) | nothing — and drop `-ngl` from the command |
+| No GPU | `server` (CPU) | nothing — the default |
 
 NVIDIA example — change the image tag and uncomment/edit the `deploy:` block
 under `memory-embed`:

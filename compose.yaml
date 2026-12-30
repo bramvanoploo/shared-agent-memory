@@ -3,15 +3,15 @@
 # The values below are placeholders — replace them with your own (host
 # allowlist, GPU device id). See the README for every setting.
 #
-# IMPORTANT: memory-embed must stay on the CUDA 12 image (tag `server-cuda`).
-# The `cuda13` tags drop Pascal (sm_61) — such GPUs fail to init CUDA.
+# The default embedder image is the base CPU variant (`server`). For a GPU,
+# pick the vendor variant and add `-ngl` back — README → Hardware.
 #
 # Deploy (from a clone of this repo on the deploy host):
 #   bash scripts/download-model.sh ./models   # one-time
 #   docker compose up -d --build
 services:
   memory-embed:
-    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    image: ghcr.io/ggml-org/llama.cpp:server
     container_name: memory-embed
     restart: unless-stopped
     # Optional GPU pinning. Left out by default: the container then gets no
@@ -42,8 +42,6 @@ services:
       - "0.0.0.0"
       - --port
       - "8080"
-      - -ngl
-      - "99"
       - -c
       - "2048"
       - --parallel
