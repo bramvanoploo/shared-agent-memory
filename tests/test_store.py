@@ -213,20 +213,35 @@ def test_recall_skips_embedder_when_nothing_to_search(tmp_path):
         s.close()
 
 
-def test_mirror_duplicate_slugs_get_suffixes(tmp_path):
+def test_mirror_duplicate_slugs_merge_into_one_file(tmp_path):
+    import json
+
     from memstore.store import Store
 
     mir = tmp_path / "dup"
-    s = Store(tmp_path / "d.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
+    s = Store(
+        tmp_path / "d.db",
+        lambda t: [0.1] * 8,
+        dim=8,
+        mirror_dir=mir,
+        mirror_format="both",
+    )
     try:
         s.remember("Alpha claim.")
         s.remember("Alpha claim!")  # same slug, different claim text
         base = mir / "memory-md" / "decision"
-        assert (base / "alpha-claim.md").exists()
-        assert (base / "alpha-claim-2.md").exists()
-        s.forget(1)  # forget the plain one -> duplicate promotes
-        assert (base / "alpha-claim.md").exists()
+        text = (base / "alpha-claim.md").read_text()
+        assert "Alpha claim." in text
+        assert "Alpha claim!" in text
         assert not (base / "alpha-claim-2.md").exists()
+        data = json.loads(
+            (mir / "memory-json" / "decision" / "alpha-claim.json").read_text()
+        )
+        assert len(data) == 2  # one file per slug: a JSON array
+        s.forget(1)
+        text = (base / "alpha-claim.md").read_text()
+        assert "Alpha claim!" in text
+        assert "Alpha claim." not in text
     finally:
         s.close()
 
@@ -288,9 +303,9 @@ def test_mirror_json_format(tmp_path):
         s.remember("Alpha claim.", tags=["x"])
         f = mir / "memory-json" / "decision" / "alpha-claim.json"
         data = json.loads(f.read_text())
-        assert data["claim"] == "Alpha claim."
-        assert data["tags"] == ["x"]
-        assert data["status"] == "active"
+        assert data[0]["claim"] == "Alpha claim."
+        assert data[0]["tags"] == ["x"]
+        assert data[0]["status"] == "active"
     finally:
         s.close()
 

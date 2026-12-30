@@ -193,10 +193,10 @@ Setting `MEMORY_MIRROR_DIR` keeps SQLite as the source of truth and additionally
 mirrors every entry to `memory-md/<kind>/<slug>.md` and/or
 `memory-json/<kind>/<slug>.json` (chosen by `MEMORY_MIRROR_FORMAT`:
 `md`, `json`, or `both`) in that directory, regenerated after every write and
-once at startup, so switching modes catches up. Duplicate slugs get a `-2`,
-`-3`, … suffix (first entry keeps the plain slug); the entry id lives in the
-file header/JSON. The mirror is one-way: edits to the mirror files are not
-imported back.
+once at startup, so switching modes catches up. Entries sharing a slug merge
+into one file (md: `---`-separated blocks; json: an array); the entry id lives
+in each block/element. The mirror is one-way: edits to the mirror files are
+not imported back.
 
 **Host allowlist (important):** the service rejects requests whose `Host`/`Origin`
 headers don't match an allowlisted host — DNS-rebinding protection. The default

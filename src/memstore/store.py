@@ -69,8 +69,8 @@ def _normalize_since(since) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
-def _entry_json(row) -> str:
-    """One mirror file's JSON text for a single entries-table row."""
+def _entry_json(row) -> dict:
+    """One mirror entry as JSON for a single entries-table row."""
     (
         entry_id,
         kind,
@@ -83,24 +83,18 @@ def _entry_json(row) -> str:
         source_session,
         created_at,
     ) = row
-    return (
-        json.dumps(
-            {
-                "id": entry_id,
-                "kind": kind,
-                "claim": claim,
-                "rationale": rationale,
-                "status": status,
-                "supersedes_id": supersedes_id,
-                "tags": json.loads(tags_json),
-                "source_agent": source_agent,
-                "source_session": source_session,
-                "created_at": created_at,
-            },
-            indent=2,
-        )
-        + "\n"
-    )
+    return {
+        "id": entry_id,
+        "kind": kind,
+        "claim": claim,
+        "rationale": rationale,
+        "status": status,
+        "supersedes_id": supersedes_id,
+        "tags": json.loads(tags_json),
+        "source_agent": source_agent,
+        "source_session": source_session,
+        "created_at": created_at,
+    }
 
 
 def _slug(text: str) -> str:
@@ -179,22 +173,26 @@ class Store:
             if fmt not in active:
                 shutil.rmtree(root, ignore_errors=True)
                 continue
-            render = _entry_md if fmt == "md" else _entry_json
-            counts: dict[tuple[str, str], int] = {}
-            wanted = set()
+            # One file per (kind, slug); entries sharing a slug merge into it.
+            grouped: dict[tuple[str, str], list] = {}
             for row in rows:
                 subdir = _slug(row[1]) or "misc"
                 slug = _slug(row[2]) or str(row[0])
-                key = (subdir, slug)
-                counts[key] = counts.get(key, 0) + 1
-                n = counts[key]
-                name = f"{slug}.{fmt}" if n == 1 else f"{slug}-{n}.{fmt}"
-                wanted.add(f"{subdir}/{name}")
+                grouped.setdefault((subdir, slug), []).append(row)
+            wanted = set()
+            for (subdir, slug), group in grouped.items():
+                wanted.add(f"{subdir}/{slug}.{fmt}")
                 kind_dir = root / subdir
                 kind_dir.mkdir(parents=True, exist_ok=True)
-                tmp = kind_dir / f"{name}.tmp"
-                tmp.write_text(render(row), encoding="utf-8")
-                tmp.replace(kind_dir / name)
+                if fmt == "md":
+                    body = "\n---\n\n".join(_entry_md(row) for row in group)
+                else:
+                    body = json.dumps(
+                        [_entry_json(row) for row in group], indent=2
+                    ) + "\n"
+                tmp = kind_dir / f"{slug}.{fmt}.tmp"
+                tmp.write_text(body, encoding="utf-8")
+                tmp.replace(kind_dir / f"{slug}.{fmt}")
             for path in root.rglob(f"*.{fmt}"):
                 if path.relative_to(root).as_posix() not in wanted:
                     path.unlink()
