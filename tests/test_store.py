@@ -213,6 +213,36 @@ def test_recall_skips_embedder_when_nothing_to_search(tmp_path):
         s.close()
 
 
+def test_md_mirror_written_and_updated_on_writes(tmp_path):
+    from memstore.store import Store
+
+    md = tmp_path / "md"
+    s = Store(tmp_path / "m.db", lambda t: [0.1] * 8, dim=8, md_dir=md)
+    try:
+        a = s.remember("Alpha claim.")
+        assert "Alpha claim." in (md / "memory.md").read_text()
+        s.revise(a["id"], status="superseded")
+        assert "(superseded" in (md / "memory.md").read_text()
+        s.forget(a["id"])
+        assert "Alpha claim." not in (md / "memory.md").read_text()
+    finally:
+        s.close()
+
+
+def test_md_mirror_catches_up_on_startup(tmp_path):
+    from memstore.store import Store
+
+    s = Store(tmp_path / "c.db", lambda t: [0.1] * 8, dim=8)
+    s.remember("Persisted claim.")
+    s.close()
+    md = tmp_path / "md2"
+    s2 = Store(tmp_path / "c.db", lambda t: [0.1] * 8, dim=8, md_dir=md)
+    try:
+        assert "Persisted claim." in (md / "memory.md").read_text()
+    finally:
+        s2.close()
+
+
 def test_recall_status_filter_is_pre_rank(tmp_path):
     # 20 superseded entries sit closer to the query than the active target;
     # the active entry must still be found with the default pool.

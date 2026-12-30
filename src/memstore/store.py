@@ -9,6 +9,7 @@ import json
 import re
 import sqlite3
 import threading
+from pathlib import Path
 from datetime import datetime, timezone
 
 RRF_K = 60
@@ -72,7 +73,7 @@ class EmbeddingDimensionError(Exception):
 
 
 class Store:
-    def __init__(self, db_path, embed, dim: int = 1024):
+    def __init__(self, db_path, embed, dim: int = 1024, md_dir=None):
         self.embed = embed
         self.dim = dim
         self.db = sqlite3.connect(str(db_path), check_same_thread=False)
@@ -86,6 +87,18 @@ class Store:
         self.db.enable_load_extension(False)
         self._lock = threading.Lock()
         self._create_schema()
+        self.md_dir = Path(md_dir) if md_dir else None
+        if self.md_dir:
+            self.md_dir.mkdir(parents=True, exist_ok=True)
+            self._mirror()  # catch-up: a mode switch syncs on restart
+
+    def _mirror(self) -> None:
+        """Regenerate the markdown mirror; no-op when md_dir is unset."""
+        if self.md_dir is None:
+            return
+        tmp = self.md_dir / "memory.md.tmp"
+        tmp.write_text(self.export_markdown_text(), encoding="utf-8")
+        tmp.replace(self.md_dir / "memory.md")
 
     def _create_schema(self):
         with self.db:
@@ -194,6 +207,7 @@ class Store:
         with self._lock:
             hit = self._dedup_hit(content_hash, rationale, tag_list, supersedes_id=supersedes_id)
         if hit:
+            self._mirror()
             return hit
         # Embed outside the lock: the embedder is a network call (seconds at
         # worst) and must not block other readers/writers or /health while it runs.
@@ -203,20 +217,23 @@ class Store:
             # while we were embedding.
             hit = self._dedup_hit(content_hash, rationale, tag_list, supersedes_id=supersedes_id)
             if hit:
-                return hit
-            with self.db:
-                return self._insert_entry(
-                    claim,
-                    rationale,
-                    kind,
-                    tag_list,
-                    supersedes_id,
-                    source_agent,
-                    source_session,
-                    source_ref,
-                    content_hash,
-                    vec,
-                )
+                result = hit
+            else:
+                with self.db:
+                    result = self._insert_entry(
+                        claim,
+                        rationale,
+                        kind,
+                        tag_list,
+                        supersedes_id,
+                        source_agent,
+                        source_session,
+                        source_ref,
+                        content_hash,
+                        vec,
+                    )
+        self._mirror()
+        return result
 
     def _dedup_hit(self, content_hash, rationale, tag_list, *, supersedes_id=None) -> dict | None:
         """Merge into the active entry with this content hash, if any. Caller holds the lock."""
@@ -332,6 +349,7 @@ class Store:
         _validate_text(claim, "claim", MAX_CLAIM_CHARS, required=claim is not None)
         _validate_text(rationale, "rationale", MAX_RATIONALE_CHARS)
         new_tags = _normalize_tags(tags) if tags is not None else None
+        result = None
         with self._lock:
             with self.db:
                 row = self.db.execute(
@@ -367,7 +385,7 @@ class Store:
                         ),
                     )
                     self._sync_vec_status(entry_id, new_status)
-                    return {
+                    result = {
                         "id": entry_id,
                         "status": new_status,
                         "deduplicated": False,
@@ -380,6 +398,9 @@ class Store:
                 content_hash = hashlib.sha256(
                     normalize_claim(new_claim).encode()
                 ).hexdigest()
+        if result is not None:
+            self._mirror()
+            return result
         # Embed outside the lock (see remember).
         vec = self._embed_checked(new_claim)
         with self._lock:
@@ -415,7 +436,8 @@ class Store:
                     vec,
                 )
                 result["created"] = True
-                return result
+        self._mirror()
+        return result
 
     def forget(self, entry_id: int) -> bool:
         with self._lock:
@@ -427,8 +449,9 @@ class Store:
                 self.db.execute(
                     "DELETE FROM vec_entries WHERE entry_id = ?", (entry_id,)
                 )
-                return True
                 # FK ON DELETE SET NULL nulls successors' supersedes_id
+        self._mirror()
+        return True
 
     # -- reads ----------------------------------------------------------------
 

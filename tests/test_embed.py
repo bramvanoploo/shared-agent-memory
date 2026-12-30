@@ -140,6 +140,17 @@ def test_build_store_wires_embedder(tmp_path, stub_url):
         s.close()
 
 
+def test_build_store_md_dir_passthrough(tmp_path, stub_url):
+    from memstore.embed import build_store
+
+    md = tmp_path / "md"
+    s = build_store(tmp_path / "x.db", dim=2, base_url=stub_url, md_dir=md)
+    try:
+        assert "Memory export" in (md / "memory.md").read_text()
+    finally:
+        s.close()
+
+
 def test_duplicate_indices_raise():
     # Stub returns duplicate index 0 for both texts; must not be silently accepted.
     class DupHandler(_StubHandler):
