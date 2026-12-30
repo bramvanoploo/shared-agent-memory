@@ -42,6 +42,105 @@ docker compose up -d --build
 The service listens on `http://localhost:8787` (MCP at `/mcp`, REST at `/api/*`,
 health at `/health`).
 
+### The compose file
+
+This is the repo's `compose.yaml`, verbatim — already in your clone if you
+followed the steps above. Copy it if you want to review or adapt it; the
+`build:` context expects the rest of the repo (Dockerfile, `pyproject.toml`)
+to be present, and for a no-build setup see the pull-only example below.
+
+<!-- keep in sync with compose.yaml -->
+```yaml
+# Shared agent memory service + optional bundled embedder.
+#
+# The values below are placeholders — replace them with your own (host
+# allowlist, GPU device id). See the README for every setting.
+#
+# IMPORTANT: memory-embed must stay on the CUDA 12 image (tag `server-cuda`).
+# The `cuda13` tags drop Pascal (sm_61) — such GPUs fail to init CUDA.
+#
+# Deploy (from a clone of this repo on the deploy host):
+#   bash scripts/download-model.sh ./models   # one-time
+#   docker compose up -d --build
+services:
+  memory-embed:
+    image: ghcr.io/ggml-org/llama.cpp:server-cuda
+    container_name: memory-embed
+    restart: unless-stopped
+    # Optional GPU pinning. Left out by default: the container then gets no
+    # GPU access (unless your Docker daemon uses the nvidia runtime by default,
+    # in which case it sees *all* GPUs). Find your GPU's device id with
+    # `nvidia-smi -L` — a GPU-... UUID (an index like "0" works too) — then
+    # uncomment and edit. Details: README → Embedder → Pinning a GPU.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           device_ids: ["GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"]
+    #           capabilities: [gpu]
+    volumes:
+      - ./models:/models:ro
+    ports:
+      - "8921:8080"
+    # Image entrypoint is already /app/llama-server — no binary name here.
+    command:
+      - --embedding
+      - -m
+      - /models/Qwen3-Embedding-0.6B-Q8_0.gguf
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "8080"
+      - -ngl
+      - "99"
+      - -c
+      - "2048"
+      - --parallel
+      - "1"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  shared-agent-memory:
+    # Built from source on purpose: `git pull && docker compose up -d --build`
+    # on the deploy host picks up changes directly. The GHCR image (published
+    # on v* tags) is for people who want to run without a build step.
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile
+    container_name: shared-agent-memory
+    restart: unless-stopped
+    ports:
+      - "8787:8787"
+    volumes:
+      # Database + any state: survives on the mounted volume.
+      - ./data:/data
+    environment:
+      # Host allowlist (DNS-rebinding protection): set the address your clients
+      # use, bare + host:* form. Loopback is always allowed (healthcheck +
+      # local CLI), so no configuration is needed for local use. For a LAN
+      # deployment, uncomment and set your server's address:
+      # MEMORY_ALLOWED_HOSTS: 192.168.1.50,192.168.1.50:*
+      EMBED_URL: http://memory-embed:8080
+      EMBED_MODEL: qwen3-embedding-0.6b
+      # Optional: require `Authorization: Bearer <key>` on every request
+      # except /health. Generate one with: openssl rand -hex 32
+      # MEMORY_API_KEY: change-me
+    depends_on:
+      memory-embed:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8787/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+```
+
 ### Pull-only deployment (no build)
 
 A ready-to-run example for the published image lives in
