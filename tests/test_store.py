@@ -4,16 +4,16 @@ import pytest
 def test_remember_returns_active_id(store):
     r = store.remember(
         "We decided to run the memory service on port 8787.",
-        rationale="llama-swap owns 9292",
+        rationale="another service owns 9292",
         tags=["homelab"],
     )
     assert r["status"] == "active" and isinstance(r["id"], int) and r["deduplicated"] is False
 
 
 def test_recall_exact_keyword(store):
-    store.remember("The embedder model is Qwen3-Embedding-0.6B pinned on the P2200.")
-    hits = store.recall("P2200 embedder")
-    assert hits and "P2200" in hits[0]["claim"]
+    store.remember("The embedder model is Qwen3-Embedding-0.6B with 1024 dimensions.")
+    hits = store.recall("Qwen3 embedder")
+    assert hits and "Qwen3" in hits[0]["claim"]
 
 
 def test_recall_vector_only_planted(store):

@@ -91,7 +91,7 @@ def live_url(store):
 
     srv = uvicorn.Server(
         uvicorn.Config(
-            create_app(store, allowed_hosts=["10.0.0.200", "10.0.0.200:*"]),
+            create_app(store, allowed_hosts=["192.168.1.50", "192.168.1.50:*"]),
             host="127.0.0.1",
             port=0,
             log_level="error",
@@ -110,13 +110,13 @@ def live_url(store):
 
 
 def test_mcp_host_allowlist(live_url):
-    """LAN clients (Host: 10.0.0.200:8787) must get through; foreign hosts stay rejected."""
+    """LAN clients (Host: 192.168.1.50:8787) must get through; foreign hosts stay rejected."""
     import httpx
 
-    r = httpx.get(live_url + "/mcp", headers={"Host": "10.0.0.200:8787"}, timeout=10)
+    r = httpx.get(live_url + "/mcp", headers={"Host": "192.168.1.50:8787"}, timeout=10)
     assert r.status_code != 421, f"LAN host rejected: {r.status_code}"
     # OpenCode's MCP client sends the Host header without the port
-    r3 = httpx.get(live_url + "/mcp", headers={"Host": "10.0.0.200"}, timeout=10)
+    r3 = httpx.get(live_url + "/mcp", headers={"Host": "192.168.1.50"}, timeout=10)
     assert r3.status_code != 421, f"portless LAN host rejected: {r3.status_code}"
     r2 = httpx.get(live_url + "/mcp", headers={"Host": "evil.example.com"}, timeout=10)
     assert r2.status_code == 421, "foreign host must stay rejected (DNS-rebinding protection)"

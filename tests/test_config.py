@@ -9,8 +9,8 @@ def test_default_hosts_are_loopback_only(store):
 
     app = create_app(store)
     assert TestClient(app, base_url="http://localhost").get("/health").status_code == 200
-    # The old NAS-specific default must not be allowed for strangers.
-    r = TestClient(app, base_url="http://10.0.0.200").get("/health")
+    # A stranger's Host must not pass the loopback-only default.
+    r = TestClient(app, base_url="http://192.168.1.50").get("/health")
     assert r.status_code == 421
 
 
@@ -67,14 +67,14 @@ def test_allowed_hosts_env_adds_to_loopback(monkeypatch):
     127.0.0.1/localhost."""
     from memstore import service
 
-    monkeypatch.setenv("MEMORY_ALLOWED_HOSTS", "10.0.0.200,10.0.0.200:*")
+    monkeypatch.setenv("MEMORY_ALLOWED_HOSTS", "192.168.1.50,192.168.1.50:*")
     hosts = service._allowed_hosts({})
-    assert "10.0.0.200" in hosts and "10.0.0.200:*" in hosts
+    assert "192.168.1.50" in hosts and "192.168.1.50:*" in hosts
     assert "127.0.0.1" in hosts and "localhost" in hosts
     # The TOML path merges the same way.
     monkeypatch.delenv("MEMORY_ALLOWED_HOSTS")
-    hosts = service._allowed_hosts({"allowed_hosts": ["10.0.0.200"]})
-    assert "10.0.0.200" in hosts and "127.0.0.1" in hosts
+    hosts = service._allowed_hosts({"allowed_hosts": ["192.168.1.50"]})
+    assert "192.168.1.50" in hosts and "127.0.0.1" in hosts
 
 
 def test_lan_allowlist_still_passes_local_healthcheck(store, monkeypatch):
@@ -82,7 +82,7 @@ def test_lan_allowlist_still_passes_local_healthcheck(store, monkeypatch):
     Host: localhost must not get a 421; a stranger host still does."""
     from memstore import service
 
-    monkeypatch.setenv("MEMORY_ALLOWED_HOSTS", "10.0.0.200,10.0.0.200:*")
+    monkeypatch.setenv("MEMORY_ALLOWED_HOSTS", "192.168.1.50,192.168.1.50:*")
     app = service.create_app(store, allowed_hosts=service._allowed_hosts({}))
     assert TestClient(app, base_url="http://localhost:8787").get("/health").status_code == 200
     assert TestClient(app, base_url="http://evil.example.com").get("/health").status_code == 421

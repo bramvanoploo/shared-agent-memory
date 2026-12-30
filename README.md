@@ -22,7 +22,8 @@ agent.
 
 ## Quick start
 
-You need Docker and a GPU (or any machine) that can run an embeddings model.
+You need Docker. The bundled embedder wants an NVIDIA GPU — see
+[Embedder](#embedder) below if you have none, or want to pin a specific one.
 
 ```bash
 git clone https://github.com/bramvanoploo/shared-agent-memory
@@ -31,11 +32,11 @@ cd shared-agent-memory
 # 1. One-time: download the embedding model (~639 MB) into ./models
 bash scripts/download-model.sh ./models
 
-# 2. (Optional) set MEMORY_ALLOWED_HOSTS in compose.yaml to your server's
-#    address — the default allowlist is loopback only
+# 2. (Optional) uncomment MEMORY_ALLOWED_HOSTS in compose.yaml and set it to
+#    your server's address — the default allowlist is loopback only
 
 # 3. Start the service + embedder
-sudo docker compose up -d
+docker compose up -d --build
 ```
 
 The service listens on `http://localhost:8787` (MCP at `/mcp`, REST at `/api/*`,
@@ -181,13 +182,32 @@ A stdlib-only CLI wraps these: `MEMORY_URL=http://YOUR_SERVER:8787 bin/mem --hel
 
 The service needs an OpenAI-compatible embeddings endpoint. The bundled compose
 runs [llama.cpp](https://github.com/ggml-org/llama.cpp)'s `llama-server
---embedding` with **Qwen3-Embedding-0.6B** (multilingual, 1024-dim) pinned to an
-idle GPU. `EMBED_URL` can point at any compatible server instead (e.g. an
-existing llama-swap or Ollama instance), in which case drop the `memory-embed`
-service from the compose file.
+--embedding` with **Qwen3-Embedding-0.6B** (multilingual, 1024-dim).
+`EMBED_URL` can point at any compatible server instead (e.g. an existing
+llama-swap or Ollama instance), in which case drop the `memory-embed` service
+from the compose file.
 
 > If you run on older NVIDIA cards (Pascal/sm_61), use the CUDA 12 `server-cuda`
 > image tag — the `cuda13` tags drop Pascal support.
+
+### Pinning a GPU (optional)
+
+The compose file requests no GPU by default, so the embedder container gets no
+GPU access — unless your Docker daemon uses the nvidia runtime by default, in
+which case it sees *every* GPU, which is rarely what you want when other
+workloads share them. To give the embedder one specific GPU, find its device
+id:
+
+```console
+$ nvidia-smi -L
+GPU 0: NVIDIA Quadro P2200 (UUID: GPU-1a2b3c4d-1234-...)
+```
+
+(`nvidia-smi --query-gpu=index,name,uuid --format=csv` works too.) Then
+uncomment the `deploy:` block under `memory-embed` in `compose.yaml` and put
+the UUID in `device_ids` — an index like `"0"` works there as well. List
+several ids to spread layers across multiple GPUs. No GPU to give? Run the
+embedder elsewhere and set `EMBED_URL` to it.
 
 ## Development
 

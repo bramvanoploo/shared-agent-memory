@@ -1,24 +1,31 @@
-# Shared agent memory service + always-on embedder on the idle P2200.
+# Shared agent memory service + optional bundled embedder.
 #
-# IMPORTANT: memory-embed must stay on the CUDA 12 image (tag `server-cuda`,
-# built from .devops/cuda.Dockerfile with CUDA 12.8.1, all supported archs).
-# The `cuda13` tags drop Pascal (sm_61) — the P2200 would fail to init CUDA.
+# The values below are placeholders — replace them with your own (host
+# allowlist, GPU device id). See the README for every setting.
 #
-# Deploy (from a copy of this repo on the NAS):
-#   bash scripts/download-model.sh            # as bram, one-time
-#   sudo docker compose up -d --build         # user step (docker needs sudo)
+# IMPORTANT: memory-embed must stay on the CUDA 12 image (tag `server-cuda`).
+# The `cuda13` tags drop Pascal (sm_61) — such GPUs fail to init CUDA.
+#
+# Deploy (from a clone of this repo on the deploy host):
+#   bash scripts/download-model.sh ./models   # one-time
+#   docker compose up -d --build
 services:
   memory-embed:
     image: ghcr.io/ggml-org/llama.cpp:server-cuda
     container_name: memory-embed
     restart: unless-stopped
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              device_ids: ["GPU-27cc70aa-8acc-067a-468e-e79396f9b563"]  # Quadro P2200
-              capabilities: [gpu]
+    # Optional GPU pinning. Left out by default: the container then gets no
+    # GPU access (unless your Docker daemon uses the nvidia runtime by default,
+    # in which case it sees *all* GPUs). Find your GPU's device id with
+    # `nvidia-smi -L` — a GPU-... UUID (an index like "0" works too) — then
+    # uncomment and edit. Details: README → Embedder → Pinning a GPU.
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           device_ids: ["GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"]
+    #           capabilities: [gpu]
     volumes:
       - ./models:/models:ro
     ports:
@@ -60,10 +67,11 @@ services:
       # Database + any state: survives on the mounted volume.
       - ./data:/data
     environment:
-      # LAN clients reach the service via this host's address; add it to the
-      # Host allowlist (bare + :port form). Loopback stays allowed automatically
-      # for the healthcheck and local CLI. Adjust to your deployment address.
-      MEMORY_ALLOWED_HOSTS: 10.0.0.200,10.0.0.200:*
+      # Host allowlist (DNS-rebinding protection): set the address your clients
+      # use, bare + host:* form. Loopback is always allowed (healthcheck +
+      # local CLI), so no configuration is needed for local use. For a LAN
+      # deployment, uncomment and set your server's address:
+      # MEMORY_ALLOWED_HOSTS: 192.168.1.50,192.168.1.50:*
       EMBED_URL: http://memory-embed:8080
       EMBED_MODEL: qwen3-embedding-0.6b
       # Optional: require `Authorization: Bearer <key>` on every request

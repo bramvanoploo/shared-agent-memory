@@ -8,3 +8,7 @@ __pycache__/
 /config
 /data
 /models
+# Internal design/plan docs (not for the public repo) + per-host deploy
+# overrides (keeps host-specific values out of the committed compose files).
+docs/superpowers/
+compose.override.yaml
