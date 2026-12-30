@@ -312,7 +312,7 @@ embedder elsewhere and set `EMBED_URL` to it.
 
 ```bash
 uv sync
-uv run pytest        # 61 tests
+uv run pytest        # 62 tests
 ```
 
 ## License
