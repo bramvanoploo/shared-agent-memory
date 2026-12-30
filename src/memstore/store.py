@@ -10,9 +10,41 @@ import re
 import sqlite3
 import threading
 from datetime import datetime, timezone
-from pathlib import Path
 
 RRF_K = 60
+SCHEMA_VERSION = 1
+MAX_CLAIM_CHARS = 20000
+MAX_RATIONALE_CHARS = 20000
+MAX_QUERY_CHARS = 2000
+MAX_TAGS = 32
+MAX_TAG_CHARS = 64
+
+
+def _validate_text(value, name: str, max_len: int, *, required: bool = False) -> None:
+    if value is None:
+        if required:
+            raise ValueError(f"{name} must be a non-empty string")
+        return
+    if not isinstance(value, str):
+        raise ValueError(f"{name} must be a string")
+    if len(value) > max_len:
+        raise ValueError(f"{name} exceeds {max_len} characters")
+    if required and not value.strip():
+        raise ValueError(f"{name} must be a non-empty string")
+
+
+def _normalize_tags(tags) -> list[str]:
+    if isinstance(tags, (str, bytes)) or not isinstance(tags, (list, tuple)):
+        raise ValueError("tags must be a list of strings")
+    if len(tags) > MAX_TAGS:
+        raise ValueError(f"tags exceeds {MAX_TAGS} entries")
+    normalized: list[str] = []
+    for tag in tags:
+        if not isinstance(tag, str) or not tag or len(tag) > MAX_TAG_CHARS:
+            raise ValueError(f"each tag must be a non-empty string of at most {MAX_TAG_CHARS} characters")
+        if tag not in normalized:
+            normalized.append(tag)
+    return normalized
 
 
 def _now() -> str:
@@ -57,6 +89,11 @@ class Store:
 
     def _create_schema(self):
         with self.db:
+            version = self.db.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
+                raise RuntimeError(
+                    f"database schema version {version} is newer than supported {SCHEMA_VERSION}"
+                )
             self.db.execute(
                 """CREATE TABLE IF NOT EXISTS entries (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -81,11 +118,58 @@ class Store:
             self.db.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS fts_entries USING fts5(claim)"
             )
+            self._ensure_vec_table()
+            if version < SCHEMA_VERSION:
+                self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _ensure_vec_table(self):
+        row = self.db.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'vec_entries'"
+        ).fetchone()
+        if row is None:
             self.db.execute(
-                f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_entries USING vec0("
+                f"CREATE VIRTUAL TABLE vec_entries USING vec0("
                 f"entry_id INTEGER PRIMARY KEY, "
-                f"embedding float[{self.dim}] distance_metric=cosine)"
+                f"embedding float[{self.dim}] distance_metric=cosine, "
+                f"status TEXT)"
             )
+            return
+        sql = row[0] or ""
+        match = re.search(r"embedding\s+float\[(\d+)\]", sql, re.IGNORECASE)
+        existing_dim = int(match.group(1)) if match else None
+        if existing_dim != self.dim:
+            raise EmbeddingDimensionError(
+                f"existing vec_entries table uses {existing_dim} dimensions, "
+                f"store expects {self.dim}"
+            )
+        if re.search(r"\bstatus\b", sql, re.IGNORECASE):
+            return
+        # Legacy table without the status auxiliary column: rebuild it with
+        # status copied from entries (vec0 tables cannot be altered in place).
+        self.db.execute(
+            f"CREATE VIRTUAL TABLE vec_entries_new USING vec0("
+            f"entry_id INTEGER PRIMARY KEY, "
+            f"embedding float[{self.dim}] distance_metric=cosine, "
+            f"status TEXT)"
+        )
+        self.db.execute(
+            "INSERT INTO vec_entries_new(entry_id, embedding, status) "
+            "SELECT v.entry_id, v.embedding, COALESCE("
+            "(SELECT e.status FROM entries e WHERE e.id = v.entry_id), 'active') "
+            "FROM vec_entries v"
+        )
+        self.db.execute("DROP TABLE vec_entries")
+        self.db.execute(
+            f"CREATE VIRTUAL TABLE vec_entries USING vec0("
+            f"entry_id INTEGER PRIMARY KEY, "
+            f"embedding float[{self.dim}] distance_metric=cosine, "
+            f"status TEXT)"
+        )
+        self.db.execute(
+            "INSERT INTO vec_entries(entry_id, embedding, status) "
+            "SELECT entry_id, embedding, status FROM vec_entries_new"
+        )
+        self.db.execute("DROP TABLE vec_entries_new")
 
     # -- writes ---------------------------------------------------------------
 
@@ -101,12 +185,14 @@ class Store:
         source_session=None,
         source_ref=None,
     ) -> dict:
-        if not isinstance(claim, str) or not claim.strip():
-            raise ValueError("claim must be a non-empty string")
+        _validate_text(claim, "claim", MAX_CLAIM_CHARS, required=True)
+        _validate_text(rationale, "rationale", MAX_RATIONALE_CHARS)
+        if supersedes_id is not None and (not isinstance(supersedes_id, int) or isinstance(supersedes_id, bool)):
+            raise ValueError("supersedes_id must be an integer")
         content_hash = hashlib.sha256(normalize_claim(claim).encode()).hexdigest()
-        tag_list = list(dict.fromkeys(tags))
+        tag_list = _normalize_tags(tags)
         with self._lock:
-            hit = self._dedup_hit(content_hash, rationale, tag_list)
+            hit = self._dedup_hit(content_hash, rationale, tag_list, supersedes_id=supersedes_id)
         if hit:
             return hit
         # Embed outside the lock: the embedder is a network call (seconds at
@@ -115,7 +201,7 @@ class Store:
         with self._lock:
             # Re-check: a concurrent writer may have inserted the same claim
             # while we were embedding.
-            hit = self._dedup_hit(content_hash, rationale, tag_list)
+            hit = self._dedup_hit(content_hash, rationale, tag_list, supersedes_id=supersedes_id)
             if hit:
                 return hit
             with self.db:
@@ -132,7 +218,7 @@ class Store:
                     vec,
                 )
 
-    def _dedup_hit(self, content_hash, rationale, tag_list) -> dict | None:
+    def _dedup_hit(self, content_hash, rationale, tag_list, *, supersedes_id=None) -> dict | None:
         """Merge into the active entry with this content hash, if any. Caller holds the lock."""
         with self.db:
             existing = self.db.execute(
@@ -142,6 +228,10 @@ class Store:
             ).fetchone()
             if not existing:
                 return None
+            if supersedes_id is not None:
+                raise ValueError(
+                    "supersedes_id cannot be combined with a duplicate of an existing active entry"
+                )
             self._merge_existing(existing[0], existing[1], existing[2], rationale, tag_list)
             return {"id": existing[0], "status": "active", "deduplicated": True}
 
@@ -202,15 +292,22 @@ class Store:
             "INSERT INTO fts_entries(rowid, claim) VALUES (?,?)", (entry_id, claim)
         )
         self.db.execute(
-            "INSERT INTO vec_entries(entry_id, embedding) VALUES (?,?)",
-            (entry_id, json.dumps(vec)),
+            "INSERT INTO vec_entries(entry_id, embedding, status) VALUES (?,?,?)",
+            (entry_id, json.dumps(vec), "active"),
         )
         if supersedes_id is not None:
             self.db.execute(
                 "UPDATE entries SET status = 'superseded', updated_at = ? WHERE id = ?",
                 (now, supersedes_id),
             )
+            self._sync_vec_status(supersedes_id, "superseded")
         return {"id": entry_id, "status": "active", "deduplicated": False}
+
+    def _sync_vec_status(self, entry_id: int, status: str) -> None:
+        self.db.execute(
+            "UPDATE vec_entries SET status = ? WHERE entry_id = ?",
+            (status, entry_id),
+        )
 
     def revise(
         self,
@@ -232,8 +329,9 @@ class Store:
                 raise ValueError(
                     "status is an in-place edit; it cannot be combined with claim/rationale changes"
                 )
-        if claim is not None and (not isinstance(claim, str) or not claim.strip()):
-            raise ValueError("claim must be a non-empty string")
+        _validate_text(claim, "claim", MAX_CLAIM_CHARS, required=claim is not None)
+        _validate_text(rationale, "rationale", MAX_RATIONALE_CHARS)
+        new_tags = _normalize_tags(tags) if tags is not None else None
         with self._lock:
             with self.db:
                 row = self.db.execute(
@@ -243,44 +341,72 @@ class Store:
                 if row is None:
                     raise LookupError(f"no entry {entry_id}")
                 kind, old_claim, old_rationale, old_status, old_tags_json = row
-                content_changed = (claim is not None and claim != old_claim) or (
-                    rationale is not None and rationale != old_rationale
+                new_claim = claim if claim is not None else old_claim
+                new_rationale = rationale if rationale is not None else old_rationale
+                effective_tags = new_tags if new_tags is not None else json.loads(old_tags_json)
+                content_changed = (
+                    normalize_claim(new_claim) != normalize_claim(old_claim)
+                    or new_rationale != old_rationale
                 )
                 if not content_changed:
                     new_status = status if status is not None else old_status
-                    new_tags_json = (
-                        json.dumps(list(dict.fromkeys(tags)))
-                        if tags is not None
-                        else old_tags_json
-                    )
+                    if new_status == "active" and old_status != "active":
+                        raise ValueError(
+                            "cannot reactivate a superseded or rejected entry"
+                        )
                     self.db.execute(
-                        "UPDATE entries SET status = ?, tags = ?, updated_at = ? WHERE id = ?",
-                        (new_status, new_tags_json, _now(), entry_id),
+                        "UPDATE entries SET claim = ?, rationale = ?, status = ?, "
+                        "tags = ?, updated_at = ? WHERE id = ?",
+                        (
+                            new_claim,
+                            new_rationale,
+                            new_status,
+                            json.dumps(effective_tags),
+                            _now(),
+                            entry_id,
+                        ),
                     )
+                    self._sync_vec_status(entry_id, new_status)
                     return {
                         "id": entry_id,
                         "status": new_status,
                         "deduplicated": False,
                         "created": False,
                     }
-                # content edit -> successor entry; old flips to superseded
-                new_claim = claim if claim is not None else old_claim
-                new_rationale = rationale if rationale is not None else old_rationale
-                new_tags = (
-                    list(dict.fromkeys(tags))
-                    if tags is not None
-                    else json.loads(old_tags_json)
-                )
+                if old_status != "active":
+                    raise ValueError(
+                        "cannot revise a superseded or rejected entry"
+                    )
+                content_hash = hashlib.sha256(
+                    normalize_claim(new_claim).encode()
+                ).hexdigest()
         # Embed outside the lock (see remember).
         vec = self._embed_checked(new_claim)
-        content_hash = hashlib.sha256(normalize_claim(new_claim).encode()).hexdigest()
         with self._lock:
             with self.db:
+                row = self.db.execute(
+                    "SELECT status FROM entries WHERE id = ?", (entry_id,)
+                ).fetchone()
+                if row is None:
+                    raise LookupError(f"no entry {entry_id}")
+                if row[0] != "active":
+                    raise ValueError(
+                        "entry is no longer active; revise aborted"
+                    )
+                duplicate = self.db.execute(
+                    "SELECT id FROM entries WHERE content_hash = ? "
+                    "AND status = 'active' AND id != ?",
+                    (content_hash, entry_id),
+                ).fetchone()
+                if duplicate:
+                    raise ValueError(
+                        "revised claim already exists as an active entry"
+                    )
                 result = self._insert_entry(
                     new_claim,
                     new_rationale,
                     kind,  # inherited
-                    new_tags,
+                    effective_tags,
                     entry_id,  # supersedes_id -> old entry
                     source_agent,
                     source_session,
@@ -315,6 +441,14 @@ class Store:
         include_superseded: bool = False,
         since=None,
     ) -> list[dict]:
+        if not isinstance(query, str):
+            raise ValueError("query must be a string")
+        if len(query) > MAX_QUERY_CHARS:
+            raise ValueError(f"query exceeds {MAX_QUERY_CHARS} characters")
+        if not isinstance(limit, int) or isinstance(limit, bool):
+            raise ValueError("limit must be an integer")
+        limit = max(1, min(100, limit))
+        normalized_tags = _normalize_tags(tags) if tags is not None else None
         tokens = re.findall(r"\w+", query, re.UNICODE)
         if not tokens:
             return []
@@ -325,24 +459,34 @@ class Store:
                 return []  # empty store: don't wake the embedder for nothing
         # Embed outside the lock (see remember).
         qvec = self._embed_checked(query)
-        pool = max(20, limit)
+        pool = max(50, limit * 4)
         with self._lock:
             scores: dict[int, float] = {}
-            knn_rows = self.db.execute(
-                "SELECT entry_id FROM vec_entries WHERE embedding MATCH ? AND k = ?",
-                (json.dumps(qvec), pool),
-            ).fetchall()
+            if include_superseded:
+                knn_sql = (
+                    "SELECT entry_id FROM vec_entries "
+                    "WHERE embedding MATCH ? AND k = ?"
+                )
+            else:
+                knn_sql = (
+                    "SELECT entry_id FROM vec_entries "
+                    "WHERE embedding MATCH ? AND k = ? AND status = 'active'"
+                )
+            knn_rows = self.db.execute(knn_sql, (json.dumps(qvec), pool)).fetchall()
             for rank, (entry_id,) in enumerate(knn_rows, 1):
                 scores[entry_id] = scores.get(entry_id, 0.0) + 1.0 / (RRF_K + rank)
             fts_query = " OR ".join(f'"{t}"' for t in tokens)
-            rows = self.db.execute(
-                "SELECT rowid FROM fts_entries WHERE fts_entries MATCH ?"
-                " ORDER BY bm25(fts_entries) LIMIT ?",
-                (fts_query, pool),
-            ).fetchall()
+            fts_sql = (
+                "SELECT f.rowid FROM fts_entries f "
+                "JOIN entries e ON e.id = f.rowid WHERE fts_entries MATCH ?"
+            )
+            if not include_superseded:
+                fts_sql += " AND e.status = 'active'"
+            fts_sql += " ORDER BY bm25(fts_entries) LIMIT ?"
+            rows = self.db.execute(fts_sql, (fts_query, pool)).fetchall()
             for rank, (entry_id,) in enumerate(rows, 1):
                 scores[entry_id] = scores.get(entry_id, 0.0) + 1.0 / (RRF_K + rank)
-            return self._hydrate(scores, limit, tags, include_superseded, since)
+            return self._hydrate(scores, limit, normalized_tags, include_superseded, since)
 
     def _hydrate(self, scores: dict, limit: int, tags, include_superseded: bool, since):
         if not scores:
@@ -423,12 +567,6 @@ class Store:
     def export_markdown_text(self) -> str:
         with self._lock:
             return self._export_locked()[0]
-
-    def export_markdown(self, path) -> int:
-        with self._lock:
-            text, count = self._export_locked()
-        Path(path).write_text(text, encoding="utf-8")  # file I/O outside the lock
-        return count
 
     def count(self) -> int:
         with self._lock:

@@ -81,8 +81,11 @@ services:
     #           capabilities: [gpu]
     volumes:
       - ./models:/models:ro
-    ports:
-      - "8921:8080"
+    # Host port intentionally not published: the service reaches the
+    # embedder over the compose network (http://memory-embed:8080), so
+    # exposing 8921 would only offer an unauthenticated GPU endpoint.
+    # ports:
+    #   - "8921:8080"
     # Image entrypoint is already /app/llama-server — no binary name here.
     command:
       - --embedding
@@ -309,7 +312,7 @@ embedder elsewhere and set `EMBED_URL` to it.
 
 ```bash
 uv sync
-uv run pytest        # 62 tests
+uv run pytest        # 76 tests
 ```
 
 ## License

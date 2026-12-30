@@ -24,8 +24,12 @@ services:
     #           capabilities: [gpu]
     volumes:
       - ./models:/models:ro
-    ports:
-      - "8921:8080" # optional: expose the embedder on the host
+    # Host port intentionally not published: the service reaches the
+    # embedder over the compose network (http://memory-embed:8080), so
+    # exposing 8921 would only offer an unauthenticated GPU endpoint.
+    # Uncomment only if you need direct host access to the embedder:
+    # ports:
+    #   - "8921:8080"
     command:
       - --embedding
       - -m

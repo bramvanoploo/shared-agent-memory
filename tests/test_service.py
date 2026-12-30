@@ -71,6 +71,30 @@ def test_embedder_down_503(tmp_path):
     assert r.status_code == 503 and "error" in r.json()
 
 
+def test_rest_dim_mismatch_is_503_not_500(tmp_path):
+    from memstore.service import create_app
+    from memstore.store import Store
+
+    broken = Store(tmp_path / "dim.db", lambda t: [0.1, 0.2], dim=8)
+    try:
+        r = TestClient(create_app(broken), base_url="http://localhost").post(
+            "/api/remember", json={"claim": "wrong size."}
+        )
+        assert r.status_code == 503
+    finally:
+        broken.close()
+
+
+def test_rest_body_size_cap(app):
+    # 1 MiB + 1 byte body must be rejected before parsing.
+    r = TestClient(app, base_url="http://localhost").post(
+        "/api/remember",
+        content=b'{"claim":"' + b"x" * (1024 * 1024 + 1) + b'"}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert r.status_code == 400
+
+
 def test_mcp_tools_registered(store):
     from mcp.server import MCPServer
 

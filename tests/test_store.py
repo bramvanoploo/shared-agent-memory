@@ -142,13 +142,10 @@ def test_concurrent_writers(store):
     assert not errs  # no "database is locked"
 
 
-def test_export_markdown(store, tmp_path):
+def test_export_markdown_text(store):
     old = store.remember("Legacy decision.", kind="decision")
     store.remember("New decision.", supersedes_id=old["id"], tags=["a"])
-    path = tmp_path / "export.md"
-    n = store.export_markdown(path)
-    assert n == 2
-    text = path.read_text()
+    text = store.export_markdown_text()
     assert "Legacy decision." in text and "supersedes #" in text
 
 
@@ -212,5 +209,166 @@ def test_recall_skips_embedder_when_nothing_to_search(tmp_path):
         calls.clear()
         assert s.recall("anything")  # non-empty store embeds again
         assert calls == ["anything"]
+    finally:
+        s.close()
+
+
+def test_recall_status_filter_is_pre_rank(tmp_path):
+    # 20 superseded entries sit closer to the query than the active target;
+    # the active entry must still be found with the default pool.
+    def embed(text):
+        if text == "needle":
+            return [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        if text.startswith("filler"):
+            return [0.99, 0.01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        return [0.5, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+    from memstore.store import Store
+
+    s = Store(tmp_path / "pool.db", embed, dim=8)
+    try:
+        for i in range(20):
+            r = s.remember(f"filler {i}")
+            s.revise(r["id"], status="superseded")
+        s.remember("target entry")
+        hits = s.recall("needle")
+        assert hits and hits[0]["claim"] == "target entry"
+    finally:
+        s.close()
+
+
+def test_revise_to_existing_active_claim_raises(store):
+    a = store.remember("Alpha claim.")
+    b = store.remember("Beta claim.")
+    with pytest.raises(ValueError):
+        store.revise(b["id"], claim="Alpha claim.")
+
+
+def test_revise_superseded_entry_rejected(store):
+    old = store.remember("Old claim.")
+    store.remember("New claim.", supersedes_id=old["id"])
+    with pytest.raises(ValueError):
+        store.revise(old["id"], claim="Resurrected claim.")
+
+
+def test_status_only_reactivation_rejected(store):
+    old = store.remember("Old claim.")
+    store.remember("New claim.", supersedes_id=old["id"])
+    with pytest.raises(ValueError):
+        store.revise(old["id"], status="active")
+
+
+def test_dedup_hit_with_supersedes_id_raises(store):
+    a = store.remember("Same claim.")
+    b = store.remember("Other claim.")
+    with pytest.raises(ValueError):
+        store.remember("Same claim.", supersedes_id=b["id"])
+
+
+def test_revise_rechecks_entry_after_embed(tmp_path):
+    # A concurrent status change during the embed window must abort the revise
+    # instead of creating a successor from a no-longer-active entry.
+    from memstore.store import Store
+
+    holder = {}
+
+    def embed(text):
+        if "succ" in text and "store" in holder:
+            holder["store"].revise(holder["id"], status="rejected")
+        return [0.1] * 8
+
+    s = Store(tmp_path / "race.db", embed, dim=8)
+    try:
+        rid = s.remember("Original.")["id"]
+        holder["store"] = s
+        holder["id"] = rid
+        with pytest.raises(ValueError):
+            s.revise(rid, claim="succ claim.")
+        assert len(s.recall("Original.", include_superseded=True)) == 1
+    finally:
+        s.close()
+
+
+def test_recall_limit_clamped(tmp_path):
+    from memstore.store import Store
+
+    s = Store(tmp_path / "lim.db", lambda t: [0.1] * 8, dim=8)
+    try:
+        for i in range(3):
+            s.remember(f"entry {i}.")
+        assert len(s.recall("entry", limit=-1)) == 1
+        assert len(s.recall("entry", limit=100000)) == 3
+    finally:
+        s.close()
+
+
+def test_reopen_with_different_dim_raises(tmp_path):
+    from memstore.store import Store
+
+    s = Store(tmp_path / "d.db", lambda t: [0.1] * 8, dim=8)
+    s.remember("first.")
+    s.close()
+    with pytest.raises(Exception, match="dimension"):
+        Store(tmp_path / "d.db", lambda t: [0.1] * 4, dim=4)
+
+
+def test_field_size_caps(store):
+    with pytest.raises(ValueError):
+        store.remember("x" * 20001)
+    with pytest.raises(ValueError):
+        store.remember("ok.", rationale="y" * 20001)
+    with pytest.raises(ValueError):
+        store.recall("q" * 2001)
+
+
+def test_tags_must_be_list_of_strings(store):
+    with pytest.raises(ValueError):
+        store.remember("Thing.", tags="homelab")
+    with pytest.raises(ValueError):
+        store.recall("thing", tags="homelab")
+
+
+def test_vec_status_migrates_from_old_schema(tmp_path):
+    # Simulate a DB created before the vec `status` column existed.
+    import json
+    import sqlite3
+
+    import sqlite_vec
+
+    path = tmp_path / "legacy.db"
+    db = sqlite3.connect(str(path))
+    db.enable_load_extension(True)
+    sqlite_vec.load(db)
+    db.execute(
+        "CREATE TABLE entries (id INTEGER PRIMARY KEY, kind TEXT NOT NULL,"
+        " claim TEXT NOT NULL, rationale TEXT, status TEXT NOT NULL DEFAULT 'active',"
+        " supersedes_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,"
+        " tags TEXT NOT NULL DEFAULT '[]', source_agent TEXT, source_session TEXT,"
+        " source_ref TEXT, content_hash TEXT NOT NULL, created_at TEXT NOT NULL,"
+        " updated_at TEXT NOT NULL)"
+    )
+    db.execute("CREATE VIRTUAL TABLE fts_entries USING fts5(claim)")
+    db.execute(
+        "CREATE VIRTUAL TABLE vec_entries USING vec0("
+        "entry_id INTEGER PRIMARY KEY, embedding float[8] distance_metric=cosine)"
+    )
+    db.execute(
+        "INSERT INTO entries VALUES (1, 'decision', 'Legacy.', NULL, 'superseded', NULL,"
+        " '[]', 'pi', NULL, NULL, 'h', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+    )
+    db.execute("INSERT INTO fts_entries(rowid, claim) VALUES (1, 'Legacy.')")
+    db.execute(
+        "INSERT INTO vec_entries(entry_id, embedding) VALUES (1, ?)",
+        (json.dumps([0.1] * 8),),
+    )
+    db.commit()
+    db.close()
+
+    from memstore.store import Store
+
+    s = Store(path, lambda t: [0.1] * 8, dim=8)
+    try:
+        assert s.recall("Legacy.") == []  # superseded status carried into vec column
+        assert s.recall("Legacy.", include_superseded=True)[0]["id"] == 1
     finally:
         s.close()

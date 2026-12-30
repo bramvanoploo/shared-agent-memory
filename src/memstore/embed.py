@@ -51,6 +51,14 @@ class EmbedderClient:
             raise EmbedderError(
                 f"embedder returned {len(data)} vectors for {len(texts)} texts"
             )
+        try:
+            indices = [d["index"] for d in data]
+        except (KeyError, TypeError) as e:
+            raise EmbedderError(f"embedder response malformed: {e}") from e
+        if any(not isinstance(i, int) or isinstance(i, bool) for i in indices) or sorted(
+            indices
+        ) != list(range(len(texts))):
+            raise EmbedderError("embedder returned duplicate or out-of-range indices")
         vectors = []
         for d in data:
             try:
@@ -75,7 +83,7 @@ def build_store(
     model: str = "qwen3-embedding-0.6b",
     timeout: float = 10.0,
 ):
-    """Wire an EmbedderClient into a Store (module-level; Task 4 main() passes env config)."""
+    """Wire an EmbedderClient into a Store; service.main() passes env/config values."""
     from memstore.store import Store
 
     embed_fn = EmbedderClient(base_url, model=model, timeout=timeout).embed_one

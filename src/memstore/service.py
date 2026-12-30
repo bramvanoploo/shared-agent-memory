@@ -6,6 +6,7 @@ SQLite/embedder work never stalls the event loop.
 """
 
 import hmac
+import json
 import os
 import sqlite3
 import tomllib
@@ -138,6 +139,8 @@ async def _call(fn, /, *args, **kwargs):
         raise ToolError(str(e)) from None
     except sqlite3.IntegrityError:
         raise ToolError("invalid supersedes_id (no such entry)") from None
+    except sqlite3.OperationalError as e:
+        raise ToolError(str(e)) from None
 
 
 def build_mcp(server: MCPServer, store: Store) -> None:
@@ -289,8 +292,14 @@ def create_app(
 
     async def _json_body(request: Request) -> dict:
         try:
-            body = await request.json()
-        except Exception:  # noqa: BLE001 — malformed JSON is a client error
+            raw = await request.body()
+        except Exception:  # noqa: BLE001 — unreadable body is a client error
+            raise _BadRequest("request body must be valid JSON")
+        if len(raw) > 1024 * 1024:
+            raise _BadRequest("request body too large")
+        try:
+            body = json.loads(raw)
+        except (json.JSONDecodeError, UnicodeDecodeError):
             raise _BadRequest("request body must be valid JSON")
         if not isinstance(body, dict):
             raise _BadRequest("request body must be a JSON object")
@@ -322,6 +331,8 @@ def create_app(
             return _bad(e.msg)
         except EmbedderError:
             return JSONResponse({"error": "embedder unavailable"}, status_code=503)
+        except EmbeddingDimensionError:
+            return JSONResponse({"error": "embedding dimension mismatch"}, status_code=503)
         except ValueError as e:  # store-level validation (e.g. empty claim)
             return _bad(str(e))
         except sqlite3.IntegrityError:
@@ -349,6 +360,8 @@ def create_app(
             return _bad(e.msg)
         except EmbedderError:
             return JSONResponse({"error": "embedder unavailable"}, status_code=503)
+        except EmbeddingDimensionError:
+            return JSONResponse({"error": "embedding dimension mismatch"}, status_code=503)
         except ValueError as e:  # e.g. invalid `since`
             return _bad(str(e))
         except Exception:  # noqa: BLE001
@@ -375,6 +388,8 @@ def create_app(
             return JSONResponse({"error": "not found"}, status_code=404)
         except EmbedderError:
             return JSONResponse({"error": "embedder unavailable"}, status_code=503)
+        except EmbeddingDimensionError:
+            return JSONResponse({"error": "embedding dimension mismatch"}, status_code=503)
         except ValueError as e:  # invalid status / claim+status combo / empty claim
             return _bad(str(e))
         except sqlite3.IntegrityError:

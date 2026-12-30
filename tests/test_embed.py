@@ -138,3 +138,27 @@ def test_build_store_wires_embedder(tmp_path, stub_url):
         assert s.recall("hi")
     finally:
         s.close()
+
+
+def test_duplicate_indices_raise():
+    # Stub returns duplicate index 0 for both texts; must not be silently accepted.
+    class DupHandler(_StubHandler):
+        def do_POST(self):
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            texts = body["input"]
+            data = [{"embedding": [0.5, 0.5], "index": 0} for _ in texts]
+            payload = json.dumps({"data": data}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), DupHandler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        client = EmbedderClient(f"http://127.0.0.1:{srv.server_address[1]}", timeout=5.0)
+        with pytest.raises(EmbedderError):
+            client.embed(["alpha", "beta"])
+    finally:
+        srv.shutdown()
