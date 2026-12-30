@@ -452,11 +452,17 @@ def main() -> None:
         cfg, "EMBED_MODEL", "embed_model", str, "qwen3-embedding-0.6b"
     )
     dim = _setting(cfg, "EMBED_DIM", "embed_dim", int, 1024)
-    md_dir = _setting(cfg, "MEMORY_MD_DIR", "md_dir", str, "") or None
+    mirror_dir = _setting(cfg, "MEMORY_MIRROR_DIR", "mirror_dir", str, "") or None
+    mirror_format = _setting(cfg, "MEMORY_MIRROR_FORMAT", "mirror_format", str, "md")
     port = _setting(cfg, "MEMORY_PORT", "port", int, 8787)
     allowed_hosts = _allowed_hosts(cfg)
     store = build_store(
-        db_path, dim=dim, base_url=embed_url, model=embed_model, md_dir=md_dir
+        db_path,
+        dim=dim,
+        base_url=embed_url,
+        model=embed_model,
+        mirror_dir=mirror_dir,
+        mirror_format=mirror_format,
     )
     # Fail fast on embedder misconfiguration: probe the real dimension once at
     # startup instead of discovering it on the first write/recall.

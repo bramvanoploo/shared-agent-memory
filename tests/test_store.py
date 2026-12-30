@@ -216,11 +216,11 @@ def test_recall_skips_embedder_when_nothing_to_search(tmp_path):
 def test_md_mirror_written_and_updated_on_writes(tmp_path):
     from memstore.store import Store
 
-    md = tmp_path / "md"
-    s = Store(tmp_path / "m.db", lambda t: [0.1] * 8, dim=8, md_dir=md)
+    mir = tmp_path / "mir"
+    s = Store(tmp_path / "m.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
     try:
         a = s.remember("Alpha claim.")
-        f = md / "decision" / "000001-alpha-claim.md"
+        f = mir / "memory-md" / "decision" / "000001-alpha-claim.md"
         assert "Alpha claim." in f.read_text()
         s.revise(a["id"], status="superseded")
         assert "superseded" in f.read_text()
@@ -236,21 +236,89 @@ def test_md_mirror_catches_up_on_startup(tmp_path):
     s = Store(tmp_path / "c.db", lambda t: [0.1] * 8, dim=8)
     s.remember("Persisted claim.")
     s.close()
-    md = tmp_path / "md2"
-    (md / "decision").mkdir(parents=True)
-    (md / "000099.md").write_text("stale top")
-    (md / "decision" / "000098.md").write_text("stale nested")
-    (md / "memory.md").write_text("legacy")
-    (md / "notes.md").write_text("keep me")
-    s2 = Store(tmp_path / "c.db", lambda t: [0.1] * 8, dim=8, md_dir=md)
+    mir = tmp_path / "mir2"
+    (mir / "memory-md" / "decision").mkdir(parents=True)
+    (mir / "memory-md" / "000099.md").write_text("stale top")
+    (mir / "memory-md" / "decision" / "000098.md").write_text("stale nested")
+    (mir / "notes.md").write_text("keep me")
+    s2 = Store(tmp_path / "c.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
     try:
         assert "Persisted claim." in (
-            md / "decision" / "000001-persisted-claim.md"
+            mir / "memory-md" / "decision" / "000001-persisted-claim.md"
         ).read_text()
-        assert not (md / "000099.md").exists()  # stale top-level removed
-        assert not (md / "decision" / "000098.md").exists()  # stale nested removed
-        assert not (md / "memory.md").exists()  # legacy single file removed
-        assert (md / "notes.md").read_text() == "keep me"  # untouched
+        assert not (mir / "memory-md" / "000099.md").exists()  # stale top removed
+        assert not (mir / "memory-md" / "decision" / "000098.md").exists()
+        assert (mir / "notes.md").read_text() == "keep me"  # untouched
+    finally:
+        s2.close()
+
+
+def test_mirror_json_format(tmp_path):
+    import json
+
+    from memstore.store import Store
+
+    mir = tmp_path / "mirj"
+    s = Store(
+        tmp_path / "j.db",
+        lambda t: [0.1] * 8,
+        dim=8,
+        mirror_dir=mir,
+        mirror_format="json",
+    )
+    try:
+        s.remember("Alpha claim.", tags=["x"])
+        f = mir / "memory-json" / "decision" / "000001-alpha-claim.json"
+        data = json.loads(f.read_text())
+        assert data["claim"] == "Alpha claim."
+        assert data["tags"] == ["x"]
+        assert data["status"] == "active"
+    finally:
+        s.close()
+
+
+def test_mirror_both_writes_two_trees(tmp_path):
+    from memstore.store import Store
+
+    mir = tmp_path / "mirb"
+    s = Store(
+        tmp_path / "b.db",
+        lambda t: [0.1] * 8,
+        dim=8,
+        mirror_dir=mir,
+        mirror_format="both",
+    )
+    try:
+        s.remember("Alpha claim.")
+        assert (mir / "memory-md" / "decision" / "000001-alpha-claim.md").exists()
+        assert (mir / "memory-json" / "decision" / "000001-alpha-claim.json").exists()
+    finally:
+        s.close()
+
+
+def test_mirror_format_switch_cleans_other_tree(tmp_path):
+    from memstore.store import Store
+
+    mir = tmp_path / "mirsw"
+    s = Store(
+        tmp_path / "sw.db",
+        lambda t: [0.1] * 8,
+        dim=8,
+        mirror_dir=mir,
+        mirror_format="both",
+    )
+    s.remember("Alpha claim.")
+    s.close()
+    s2 = Store(
+        tmp_path / "sw.db",
+        lambda t: [0.1] * 8,
+        dim=8,
+        mirror_dir=mir,
+        mirror_format="md",
+    )
+    try:
+        assert (mir / "memory-md" / "decision" / "000001-alpha-claim.md").exists()
+        assert not (mir / "memory-json").exists()  # unused tree removed on switch
     finally:
         s2.close()
 

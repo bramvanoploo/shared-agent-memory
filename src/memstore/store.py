@@ -7,6 +7,7 @@ RRF); dedup on normalized claim; supersession chains; hard forget.
 import hashlib
 import json
 import re
+import shutil
 import sqlite3
 import threading
 from pathlib import Path
@@ -68,6 +69,40 @@ def _normalize_since(since) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def _entry_json(row) -> str:
+    """One mirror file's JSON text for a single entries-table row."""
+    (
+        entry_id,
+        kind,
+        claim,
+        rationale,
+        status,
+        supersedes_id,
+        tags_json,
+        source_agent,
+        source_session,
+        created_at,
+    ) = row
+    return (
+        json.dumps(
+            {
+                "id": entry_id,
+                "kind": kind,
+                "claim": claim,
+                "rationale": rationale,
+                "status": status,
+                "supersedes_id": supersedes_id,
+                "tags": json.loads(tags_json),
+                "source_agent": source_agent,
+                "source_session": source_session,
+                "created_at": created_at,
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+
+
 def _slug(text: str) -> str:
     """Filename-safe lowercase slug; empty string when nothing survives."""
     return re.sub(r"[^a-z0-9]+", "-", text.casefold()).strip("-")[:40]
@@ -84,6 +119,7 @@ def _entry_md(row) -> str:
         supersedes_id,
         tags_json,
         source_agent,
+        _source_session,
         created_at,
     ) = row
     lines = [f"#{entry_id} {kind} — {status}", "", claim, ""]
@@ -104,7 +140,7 @@ class EmbeddingDimensionError(Exception):
 
 
 class Store:
-    def __init__(self, db_path, embed, dim: int = 1024, md_dir=None):
+    def __init__(self, db_path, embed, dim: int = 1024, mirror_dir=None, mirror_format="md"):
         self.embed = embed
         self.dim = dim
         self.db = sqlite3.connect(str(db_path), check_same_thread=False)
@@ -118,36 +154,47 @@ class Store:
         self.db.enable_load_extension(False)
         self._lock = threading.Lock()
         self._create_schema()
-        self.md_dir = Path(md_dir) if md_dir else None
-        if self.md_dir:
-            self.md_dir.mkdir(parents=True, exist_ok=True)
-            self._mirror()  # catch-up: a mode switch syncs on restart
+        if mirror_format not in ("md", "json", "both"):
+            raise ValueError("mirror_format must be 'md', 'json', or 'both'")
+        self.mirror_dir = Path(mirror_dir) if mirror_dir else None
+        self.mirror_format = mirror_format
+        if self.mirror_dir:
+            self.mirror_dir.mkdir(parents=True, exist_ok=True)
+            self._mirror()  # catch-up: a mode/format switch syncs on restart
 
     def _mirror(self) -> None:
-        """Regenerate the per-entry markdown mirror; no-op when md_dir is unset.
-        Layout: <kind>/<id>-<slug>.md; stale mirror files are removed."""
-        if self.md_dir is None:
+        """Regenerate the per-entry mirrors; no-op when mirror_dir is unset.
+        Layout per format: memory-<fmt>/<kind>/<id>-<slug>.<ext>; the unused
+        format's tree is removed, and stale files in active trees are removed."""
+        if self.mirror_dir is None:
             return
+        active = {"md", "json"} if self.mirror_format == "both" else {self.mirror_format}
         with self._lock:
             rows = self.db.execute(
                 "SELECT id, kind, claim, rationale, status, supersedes_id, tags,"
-                " source_agent, created_at FROM entries ORDER BY id"
+                " source_agent, source_session, created_at FROM entries ORDER BY id"
             ).fetchall()
-        wanted = set()
-        for row in rows:
-            subdir = _slug(row[1]) or "misc"
-            slug = _slug(row[2])
-            name = f"{row[0]:06d}" + (f"-{slug}" if slug else "") + ".md"
-            wanted.add(f"{subdir}/{name}")
-            kind_dir = self.md_dir / subdir
-            kind_dir.mkdir(parents=True, exist_ok=True)
-            tmp = kind_dir / f"{name}.tmp"
-            tmp.write_text(_entry_md(row), encoding="utf-8")
-            tmp.replace(kind_dir / name)
-        for path in self.md_dir.rglob("[0-9]*.md"):
-            if path.relative_to(self.md_dir).as_posix() not in wanted:
-                path.unlink()
-        (self.md_dir / "memory.md").unlink(missing_ok=True)  # legacy single file
+        for fmt in ("md", "json"):
+            root = self.mirror_dir / f"memory-{fmt}"
+            if fmt not in active:
+                shutil.rmtree(root, ignore_errors=True)
+                continue
+            render = _entry_md if fmt == "md" else _entry_json
+            wanted = set()
+            for row in rows:
+                subdir = _slug(row[1]) or "misc"
+                slug = _slug(row[2])
+                name = f"{row[0]:06d}" + (f"-{slug}" if slug else "") + f".{fmt}"
+                wanted.add(f"{subdir}/{name}")
+                kind_dir = root / subdir
+                kind_dir.mkdir(parents=True, exist_ok=True)
+                tmp = kind_dir / f"{name}.tmp"
+                tmp.write_text(render(row), encoding="utf-8")
+                tmp.replace(kind_dir / name)
+            for path in root.rglob(f"[0-9]*.{fmt}"):
+                if path.relative_to(root).as_posix() not in wanted:
+                    path.unlink()
+        (self.mirror_dir / "memory.md").unlink(missing_ok=True)  # legacy single file
 
     def _create_schema(self):
         with self.db:

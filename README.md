@@ -184,15 +184,17 @@ over it.
 | Embed dim      | `embed_dim`     | `EMBED_DIM`           | `1024`                   |
 | Listen port    | `port`          | `MEMORY_PORT`         | `8787`                   |
 | Host allowlist | `allowed_hosts` | `MEMORY_ALLOWED_HOSTS`| loopback only            |
-| Markdown mirror dir | `md_dir`   | `MEMORY_MD_DIR`       | none — no mirror         |
+| Mirror dir     | `mirror_dir`    | `MEMORY_MIRROR_DIR`   | none — no mirror         |
+| Mirror format  | `mirror_format` | `MEMORY_MIRROR_FORMAT`| `md` (or `json`, `both`) |
 | API key (optional) | —           | `MEMORY_API_KEY`      | none — service is open   |
 | Config path    | —               | `MEMORY_CONFIG`       | `/config/config.toml`    |
 
-Setting `MEMORY_MD_DIR` keeps SQLite as the source of truth and additionally
-mirrors every entry to `<kind>/<id>-<slug>.md` (e.g. `decision/000001-use-sqlite.md`)
-in that directory, regenerated after every write and once at startup, so
-switching modes catches up. The mirror is one-way: edits to the md files are
-not imported back.
+Setting `MEMORY_MIRROR_DIR` keeps SQLite as the source of truth and additionally
+mirrors every entry to `memory-md/<kind>/<id>-<slug>.md` and/or
+`memory-json/<kind>/<id>-<slug>.json` (chosen by `MEMORY_MIRROR_FORMAT`:
+`md`, `json`, or `both`) in that directory, regenerated after every write and
+once at startup, so switching modes catches up. The mirror is one-way: edits
+to the mirror files are not imported back.
 
 **Host allowlist (important):** the service rejects requests whose `Host`/`Origin`
 headers don't match an allowlisted host — DNS-rebinding protection. The default
@@ -319,7 +321,7 @@ embedder elsewhere and set `EMBED_URL` to it.
 
 ```bash
 uv sync
-uv run pytest        # 79 tests
+uv run pytest        # 82 tests
 ```
 
 ## License

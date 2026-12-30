@@ -82,10 +82,11 @@ def build_store(
     base_url: str = "http://127.0.0.1:8921",
     model: str = "qwen3-embedding-0.6b",
     timeout: float = 10.0,
-    md_dir=None,
+    mirror_dir=None,
+    mirror_format: str = "md",
 ):
     """Wire an EmbedderClient into a Store; service.main() passes env/config values."""
     from memstore.store import Store
 
     embed_fn = EmbedderClient(base_url, model=model, timeout=timeout).embed_one
-    return Store(db_path, embed_fn, dim=dim, md_dir=md_dir)
+    return Store(db_path, embed_fn, dim=dim, mirror_dir=mirror_dir, mirror_format=mirror_format)

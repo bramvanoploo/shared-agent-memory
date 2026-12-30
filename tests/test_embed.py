@@ -143,11 +143,11 @@ def test_build_store_wires_embedder(tmp_path, stub_url):
 def test_build_store_md_dir_passthrough(tmp_path, stub_url):
     from memstore.embed import build_store
 
-    md = tmp_path / "md"
-    s = build_store(tmp_path / "x.db", dim=2, base_url=stub_url, md_dir=md)
+    mir = tmp_path / "mir"
+    s = build_store(tmp_path / "x.db", dim=2, base_url=stub_url, mirror_dir=mir)
     try:
         s.remember("hi")
-        assert "hi" in (md / "decision" / "000001-hi.md").read_text()
+        assert "hi" in (mir / "memory-md" / "decision" / "000001-hi.md").read_text()
     finally:
         s.close()
 
