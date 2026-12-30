@@ -162,7 +162,10 @@ class Store:
         (kind, slug) with same-slug entries merged; stale files in active
         trees and the unused format's tree are removed. The lock covers read
         AND file writes: a writer that mirrors an older snapshot must not
-        delete a newer writer's files."""
+        delete a newer writer's files.
+        shortcut: re-reads all rows and re-scans the tree per write; fine up
+        to ~10k entries (embed latency dominates anyway), switch to per-slug
+        incremental mirroring if bulk imports ever exceed that."""
         if self.mirror_dir is None:
             return
         active = {"md", "json"} if self.mirror_format == "both" else {self.mirror_format}
@@ -193,11 +196,21 @@ class Store:
                         body = json.dumps(
                             [_entry_json(row) for row in group], indent=2
                         ) + "\n"
+                    path = kind_dir / f"{slug}.{fmt}"
+                    # Skip unchanged files: a bulk import must not rewrite the
+                    # whole mirror on every write (that is O(n^2) file churn).
+                    try:
+                        if path.read_text(encoding="utf-8") == body:
+                            continue
+                    except OSError:
+                        pass
                     tmp = kind_dir / f"{slug}.{fmt}.tmp"
                     tmp.write_text(body, encoding="utf-8")
-                    tmp.replace(kind_dir / f"{slug}.{fmt}")
+                    tmp.replace(path)
+                root_str = str(root)
                 for path in root.rglob(f"*.{fmt}"):
-                    if path.relative_to(root).as_posix() not in wanted:
+                    p = str(path)
+                    if p[len(root_str) + 1:] not in wanted:
                         path.unlink()
             (self.mirror_dir / "memory.md").unlink(missing_ok=True)  # legacy single file
 
