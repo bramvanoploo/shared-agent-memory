@@ -68,6 +68,11 @@ def _normalize_since(since) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def _slug(text: str) -> str:
+    """Filename-safe lowercase slug; empty string when nothing survives."""
+    return re.sub(r"[^a-z0-9]+", "-", text.casefold()).strip("-")[:40]
+
+
 def _entry_md(row) -> str:
     """One mirror file's text for a single entries-table row."""
     (
@@ -120,7 +125,7 @@ class Store:
 
     def _mirror(self) -> None:
         """Regenerate the per-entry markdown mirror; no-op when md_dir is unset.
-        Files are NNNNNN.md (zero-padded entry id); stale ones are removed."""
+        Layout: <kind>/<id>-<slug>.md; stale mirror files are removed."""
         if self.md_dir is None:
             return
         with self._lock:
@@ -130,13 +135,17 @@ class Store:
             ).fetchall()
         wanted = set()
         for row in rows:
-            name = f"{row[0]:06d}.md"
-            wanted.add(name)
-            tmp = self.md_dir / f"{name}.tmp"
+            subdir = _slug(row[1]) or "misc"
+            slug = _slug(row[2])
+            name = f"{row[0]:06d}" + (f"-{slug}" if slug else "") + ".md"
+            wanted.add(f"{subdir}/{name}")
+            kind_dir = self.md_dir / subdir
+            kind_dir.mkdir(parents=True, exist_ok=True)
+            tmp = kind_dir / f"{name}.tmp"
             tmp.write_text(_entry_md(row), encoding="utf-8")
-            tmp.replace(self.md_dir / name)
-        for path in self.md_dir.glob("[0-9]*.md"):
-            if path.name not in wanted:
+            tmp.replace(kind_dir / name)
+        for path in self.md_dir.rglob("[0-9]*.md"):
+            if path.relative_to(self.md_dir).as_posix() not in wanted:
                 path.unlink()
         (self.md_dir / "memory.md").unlink(missing_ok=True)  # legacy single file
 
