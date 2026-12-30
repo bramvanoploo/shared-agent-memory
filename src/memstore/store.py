@@ -158,8 +158,11 @@ class Store:
 
     def _mirror(self) -> None:
         """Regenerate the per-entry mirrors; no-op when mirror_dir is unset.
-        Layout per format: memory-<fmt>/<kind>/<id>-<slug>.<ext>; the unused
-        format's tree is removed, and stale files in active trees are removed."""
+        Layout per format: memory-<fmt>/<kind>/<slug>.<ext>, one file per
+        (kind, slug) with same-slug entries merged; stale files in active
+        trees and the unused format's tree are removed. The lock covers read
+        AND file writes: a writer that mirrors an older snapshot must not
+        delete a newer writer's files."""
         if self.mirror_dir is None:
             return
         active = {"md", "json"} if self.mirror_format == "both" else {self.mirror_format}
@@ -168,35 +171,35 @@ class Store:
                 "SELECT id, kind, claim, rationale, status, supersedes_id, tags,"
                 " source_agent, source_session, created_at FROM entries ORDER BY id"
             ).fetchall()
-        for fmt in ("md", "json"):
-            root = self.mirror_dir / f"memory-{fmt}"
-            if fmt not in active:
-                shutil.rmtree(root, ignore_errors=True)
-                continue
-            # One file per (kind, slug); entries sharing a slug merge into it.
-            grouped: dict[tuple[str, str], list] = {}
-            for row in rows:
-                subdir = _slug(row[1]) or "misc"
-                slug = _slug(row[2]) or str(row[0])
-                grouped.setdefault((subdir, slug), []).append(row)
-            wanted = set()
-            for (subdir, slug), group in grouped.items():
-                wanted.add(f"{subdir}/{slug}.{fmt}")
-                kind_dir = root / subdir
-                kind_dir.mkdir(parents=True, exist_ok=True)
-                if fmt == "md":
-                    body = "\n---\n\n".join(_entry_md(row) for row in group)
-                else:
-                    body = json.dumps(
-                        [_entry_json(row) for row in group], indent=2
-                    ) + "\n"
-                tmp = kind_dir / f"{slug}.{fmt}.tmp"
-                tmp.write_text(body, encoding="utf-8")
-                tmp.replace(kind_dir / f"{slug}.{fmt}")
-            for path in root.rglob(f"*.{fmt}"):
-                if path.relative_to(root).as_posix() not in wanted:
-                    path.unlink()
-        (self.mirror_dir / "memory.md").unlink(missing_ok=True)  # legacy single file
+            for fmt in ("md", "json"):
+                root = self.mirror_dir / f"memory-{fmt}"
+                if fmt not in active:
+                    shutil.rmtree(root, ignore_errors=True)
+                    continue
+                # One file per (kind, slug); entries sharing a slug merge into it.
+                grouped: dict[tuple[str, str], list] = {}
+                for row in rows:
+                    subdir = _slug(row[1]) or "misc"
+                    slug = _slug(row[2]) or str(row[0])
+                    grouped.setdefault((subdir, slug), []).append(row)
+                wanted = set()
+                for (subdir, slug), group in grouped.items():
+                    wanted.add(f"{subdir}/{slug}.{fmt}")
+                    kind_dir = root / subdir
+                    kind_dir.mkdir(parents=True, exist_ok=True)
+                    if fmt == "md":
+                        body = "\n---\n\n".join(_entry_md(row) for row in group)
+                    else:
+                        body = json.dumps(
+                            [_entry_json(row) for row in group], indent=2
+                        ) + "\n"
+                    tmp = kind_dir / f"{slug}.{fmt}.tmp"
+                    tmp.write_text(body, encoding="utf-8")
+                    tmp.replace(kind_dir / f"{slug}.{fmt}")
+                for path in root.rglob(f"*.{fmt}"):
+                    if path.relative_to(root).as_posix() not in wanted:
+                        path.unlink()
+            (self.mirror_dir / "memory.md").unlink(missing_ok=True)  # legacy single file
 
     def _create_schema(self):
         with self.db:

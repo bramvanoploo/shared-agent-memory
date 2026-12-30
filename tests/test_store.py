@@ -246,6 +246,31 @@ def test_mirror_duplicate_slugs_merge_into_one_file(tmp_path):
         s.close()
 
 
+def test_mirror_concurrent_writes_keep_all_entries(tmp_path):
+    import threading
+
+    from memstore.store import Store
+
+    mir = tmp_path / "conc"
+    s = Store(tmp_path / "c.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
+    try:
+        threads = [
+            threading.Thread(target=s.remember, args=(f"Claim number {i}.",))
+            for i in range(8)
+        ]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        base = mir / "memory-md" / "decision"
+        for i in range(8):
+            assert f"Claim number {i}." in (
+                base / f"claim-number-{i}.md"
+            ).read_text()
+    finally:
+        s.close()
+
+
 def test_mirror_written_and_updated_on_writes(tmp_path):
     from memstore.store import Store
 
