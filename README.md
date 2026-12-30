@@ -72,6 +72,37 @@ Prefer no build step? A pull-only example lives in
 [docker-compose.example.yml](docker-compose.example.yml) — it runs the published
 GHCR image (`ghcr.io/bramvanoploo/shared-agent-memory:latest`).
 
+## Tell your agents to use it (important)
+
+Pointing an agent at `/mcp` is not enough on its own — many harnesses ignore or
+bury MCP `instructions`, and lazy-loaded tools hide their descriptions until
+inspected. Once the MCP server is connected (see
+[documentation/api.md](documentation/api.md#mcp)), paste this prompt into each
+agent so it adds the rule to its own always-loaded global instructions:
+
+```text
+Configure yourself to use the `memory` MCP server automatically in future sessions.
+
+1. Locate your own **user-level global** instructions file that is always loaded across all projects (not a repo-local file, unless you genuinely have no global instructions file). Check your existing config/docs if needed. If you cannot verify which file is always loaded, or if you would need to create a new file, ask me to confirm the exact path before writing.
+2. Check whether that file already contains a `<!-- shared-agent-memory -->` block or an older shared-memory rule. If it does, update it in place; otherwise append it. Do not modify or remove any other instructions.
+3. Replace `<your-harness-name>` below with your actual harness name (for example `opencode`, `pi`, `claude-code`, or `antigravity`).
+
+<!-- shared-agent-memory -->
+## Shared memory (MCP server `memory`)
+Tools: `remember`, `recall`, `revise`, `forget`, `get`, `list`.
+- Before significant work or non-trivial choices: `recall` relevant context.
+- Record durable decisions, preferences, root causes, environment quirks, and corrections with `remember` — skip session logs, transient debug steps, or facts already obvious in code or git history.
+- Always pass `rationale` (why), `source_agent="<your-harness-name>"`, `source_session` if known, and concise tags (use `project:<name>` for repo-scoped entries).
+- When a decision changes, or if `remember` returns `similar` hints for the same topic, use `revise` so history chains via supersession instead of drifting into duplicates.
+- Never store secrets, tokens, or credentials. Use `forget` to remove anything that should not be remembered.
+<!-- /shared-agent-memory -->
+
+4. After editing, tell me the exact file path you updated and show the diff.
+```
+
+> Want to scope memory to a single repo instead? Change **user-level global**
+> in step 1 to **this repository's**.
+
 ## The compose file
 
 This is the repo's `compose.yaml`, verbatim — already in your clone if you

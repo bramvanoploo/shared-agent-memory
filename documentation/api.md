@@ -40,6 +40,39 @@ The six MCP tools are `remember`, `recall`, `revise`, `forget`, `get`, and
 Agents should pass their name as `source_agent` and record *why* something
 changed, not just what.
 
+### Agent setup prompt
+
+Connecting the MCP server alone is not enough for consistent, automatic use:
+many harnesses ignore or bury MCP `instructions`, and lazy-loaded tools hide
+their descriptions until the agent decides to inspect them. An always-on global
+rule fixes both frequency and write quality (whereas an on-demand skill only
+fires when the agent thinks to load it).
+
+Paste this prompt once into each agent so it updates its own instructions:
+
+```text
+Configure yourself to use the `memory` MCP server automatically in future sessions.
+
+1. Locate your own **user-level global** instructions file that is always loaded across all projects (not a repo-local file, unless you genuinely have no global instructions file). Check your existing config/docs if needed. If you cannot verify which file is always loaded, or if you would need to create a new file, ask me to confirm the exact path before writing.
+2. Check whether that file already contains a `<!-- shared-agent-memory -->` block or an older shared-memory rule. If it does, update it in place; otherwise append it. Do not modify or remove any other instructions.
+3. Replace `<your-harness-name>` below with your actual harness name (for example `opencode`, `pi`, `claude-code`, or `antigravity`).
+
+<!-- shared-agent-memory -->
+## Shared memory (MCP server `memory`)
+Tools: `remember`, `recall`, `revise`, `forget`, `get`, `list`.
+- Before significant work or non-trivial choices: `recall` relevant context.
+- Record durable decisions, preferences, root causes, environment quirks, and corrections with `remember` — skip session logs, transient debug steps, or facts already obvious in code or git history.
+- Always pass `rationale` (why), `source_agent="<your-harness-name>"`, `source_session` if known, and concise tags (use `project:<name>` for repo-scoped entries).
+- When a decision changes, or if `remember` returns `similar` hints for the same topic, use `revise` so history chains via supersession instead of drifting into duplicates.
+- Never store secrets, tokens, or credentials. Use `forget` to remove anything that should not be remembered.
+<!-- /shared-agent-memory -->
+
+4. After editing, tell me the exact file path you updated and show the diff.
+```
+
+> Want to scope memory to a single repo instead? Change **user-level global**
+> in step 1 to **this repository's**.
+
 ## REST
 
 ```
