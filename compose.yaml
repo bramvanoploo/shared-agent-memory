@@ -18,7 +18,7 @@ services:
     # GPU access (unless your Docker daemon uses the nvidia runtime by default,
     # in which case it sees *all* GPUs). Find your GPU's device id with
     # `nvidia-smi -L` — a GPU-... UUID (an index like "0" works too) — then
-    # uncomment and edit. Details: README → Embedder → Pinning a GPU.
+    # uncomment and edit. Details: documentation/embedder.md → Pinning a GPU.
     # deploy:
     #   resources:
     #     reservations:
