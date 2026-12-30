@@ -31,10 +31,8 @@ cd shared-agent-memory
 # 1. One-time: download the embedding model (~639 MB) into ./models
 bash scripts/download-model.sh ./models
 
-# 2. (Optional) configure — everything has sane defaults
-mkdir -p config data
-cp config.example.toml config/config.toml
-$EDITOR config/config.toml   # set allowed_hosts to your server's address
+# 2. (Optional) set MEMORY_ALLOWED_HOSTS in compose.yaml to your server's
+#    address — the default allowlist is loopback only
 
 # 3. Start the service + embedder
 sudo docker compose up -d
@@ -60,9 +58,14 @@ The compose file already references it (`image:` + `build:` fallback), so
 
 ## Configuration
 
-Settings resolve as: **environment variable → `config/config.toml` → built-in
-default.** The config file is optional; env vars let you retune a running
-deployment without rebuilding.
+Settings resolve as: **environment variable → config file (optional) → built-in
+default.** Environment variables are the normal way to configure — set them in
+`compose.yaml` or `docker run -e`. Everything has a sane default except the host
+allowlist (see below).
+
+Optionally, a TOML config file can be mounted and pointed at with `MEMORY_CONFIG`
+(see [config.example.toml](config.example.toml) for the keys); env vars still win
+over it.
 
 | Setting        | Config key      | Env var               | Default                  |
 |----------------|-----------------|-----------------------|--------------------------|
@@ -89,12 +92,11 @@ refuses to start on a mismatch, so a wrong `embed_dim` fails loudly, not subtly.
 
 ## Volumes
 
-| Container path | Host path (compose default) | Purpose                    |
-|----------------|-----------------------------|----------------------------|
-| `/config`      | `./config` (read-only)      | optional `config.toml`     |
-| `/data`        | `./data`                    | SQLite database + state    |
+| Container path | Host path (compose default) | Purpose                 |
+|----------------|-----------------------------|-------------------------|
+| `/data`        | `./data`                    | SQLite database + state |
 
-On a NAS, point these at your appdata directory (e.g. edit the `volumes:` lines
+On a NAS, point this at your appdata directory (e.g. edit the `volumes:` line
 in `compose.yaml`, or symlink `./data` to it).
 
 ## Wiring up an agent (MCP)

@@ -55,8 +55,6 @@ services:
     ports:
       - "8787:8787"
     volumes:
-      # Config file (optional): put a config.toml here, or rely on env vars.
-      - ./config:/config:ro
       # Database + any state: survives on the mounted volume.
       - ./data:/data
     environment:

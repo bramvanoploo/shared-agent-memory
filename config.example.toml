@@ -1,10 +1,11 @@
-# shared-agent-memory configuration.
+# shared-agent-memory configuration (optional).
 #
-# Copy this file to config/config.toml (the compose file mounts ./config at
-# /config inside the container). Every key is optional — anything omitted falls
-# back to the environment variable, then to the built-in default. Environment
-# variables always win over this file, so a deployed container can be retuned
-# without rebuilding.
+# The service configures itself from environment variables (see README); this
+# TOML file is an alternative for anyone who prefers a file. Mount it anywhere
+# and point MEMORY_CONFIG at it (default lookup: /config/config.toml).
+# Every key is optional — anything omitted falls back to the environment
+# variable, then to the built-in default. Environment variables always win
+# over this file, so a deployed container can be retuned without rebuilding.
 #
 #   [config] config.toml  <  [env vars]  <  [built-in defaults]
 
