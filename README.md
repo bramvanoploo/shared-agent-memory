@@ -162,9 +162,6 @@ The image is published to GHCR on version tags:
 docker pull ghcr.io/bramvanoploo/shared-agent-memory:latest
 ```
 
-> **Note:** after the first publish, set the GHCR package visibility to
-> *Public* (GitHub → your package → Package settings) so others can pull it.
-
 ## Configuration
 
 Settings resolve as: **environment variable → config file (optional) → built-in
