@@ -22,16 +22,25 @@ win over it.
 | API key (optional) | —           | `MEMORY_API_KEY`      | none — service is open   |
 | Config path    | —               | `MEMORY_CONFIG`       | `/config/config.toml`    |
 
+The bundled `memory-embed` compose service also accepts two environment
+variables (these configure the embedder container, not `shared-agent-memory`
+itself):
+
+| Setting | Env var | Default |
+|---------|---------|---------|
+| Auto-unload idle model | `EMBED_AUTO_OFFLOAD` | `true` |
+| Idle unload delay (seconds) | `EMBED_SLEEP_IDLE_SECONDS` | `300` |
+
 ## Markdown/JSON mirror
 
 Setting `MEMORY_MIRROR_DIR` keeps SQLite as the source of truth and additionally
-mirrors every entry to `memory-md/<kind>/<slug>.md` and/or
-`memory-json/<kind>/<slug>.json` (chosen by `MEMORY_MIRROR_FORMAT`: `md`,
-`json`, or `both`) in that directory, regenerated after every write and once at
-startup, so switching modes catches up. Entries sharing a slug merge into one
-file (md: `---`-separated blocks; json: an array); the entry id lives in each
-block/element. The mirror is one-way: edits to the mirror files are not
-imported back.
+mirrors every entry to `memory-md/<kind>/<project>_<slug>.md` and/or
+`memory-json/<kind>/<project>_<slug>.json` (or `<slug>.<ext>` when no project is
+set; chosen by `MEMORY_MIRROR_FORMAT`: `md`, `json`, or `both`) in that directory,
+synced on startup and incrementally on each write. Entries sharing a filename
+merge into one file (md: `---`-separated blocks; json: an array); the entry id
+lives in each block/element. The mirror is one-way: edits to the mirror files are
+not imported back.
 
 ## Host allowlist (important)
 

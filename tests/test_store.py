@@ -297,16 +297,158 @@ def test_mirror_concurrent_writes_keep_all_entries(tmp_path, monkeypatch):
 def test_mirror_overwrites_corrupt_utf8_file(tmp_path):
     from memstore.store import Store
 
+    db_path = tmp_path / "u.db"
     mir = tmp_path / "corrupt"
-    s = Store(tmp_path / "u.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
+    s = Store(db_path, lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
     try:
         s.remember("Alpha claim.")
         f = mir / "memory-md" / "decision" / "alpha-claim.md"
         f.write_bytes(b"\xff\xfeinvalid")
+        # Unrelated write is incremental and leaves alpha-claim.md untouched.
         s.remember("Beta claim.")
-        assert "Alpha claim." in f.read_text(encoding="utf-8")
+        assert (mir / "memory-md" / "decision" / "beta-claim.md").exists()
+        assert f.read_bytes() == b"\xff\xfeinvalid"
+        # Same-slug write repairs the corrupt file.
+        s.remember("Alpha claim.", tags=["repaired"])
+        repaired = f.read_text(encoding="utf-8")
+        assert "Alpha claim." in repaired and "repaired" in repaired
+        # Corrupt again and verify startup catch-up repairs it.
+        f.write_bytes(b"\xff\xfeinvalid")
     finally:
         s.close()
+    s2 = Store(db_path, lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
+    try:
+        assert "Alpha claim." in f.read_text(encoding="utf-8")
+    finally:
+        s2.close()
+
+
+def test_mirror_incremental_updates_superseded_and_forget_children(tmp_path):
+    from memstore.store import Store
+
+    mir = tmp_path / "inc"
+    s = Store(tmp_path / "inc.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
+    try:
+        old = s.remember("Use Qdrant.", kind="decision")
+        new = s.remember("Use SQLite.", kind="decision", supersedes_id=old["id"])
+        base = mir / "memory-md" / "decision"
+        assert "superseded" in (base / "use-qdrant.md").read_text()
+        assert f"supersedes: #{old['id']}" in (base / "use-sqlite.md").read_text()
+        assert s.forget(old["id"]) is True
+        assert not (base / "use-qdrant.md").exists()
+        assert "supersedes:" not in (base / "use-sqlite.md").read_text()
+        assert new["id"] != old["id"]
+        # Revising content creates a successor and updates both mirror files.
+        rev = s.revise(new["id"], claim="Use SQLite WAL.")
+        assert rev["created"] is True
+        assert "superseded" in (base / "use-sqlite.md").read_text()
+        assert f"supersedes: #{new['id']}" in (base / "use-sqlite-wal.md").read_text()
+        note = s.remember("Temporary note.", kind="note")
+        note_dir = mir / "memory-md" / "note"
+        assert note_dir.exists()
+        assert s.forget(note["id"]) is True
+        assert not note_dir.exists()
+    finally:
+        s.close()
+
+
+def test_mirror_incremental_does_not_read_unrelated_files(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from memstore.store import Store
+
+    mir = tmp_path / "noread"
+    s = Store(tmp_path / "nr.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
+    try:
+        s.remember("Alpha claim.")
+        alpha = mir / "memory-md" / "decision" / "alpha-claim.md"
+        reads = []
+        orig_read_text = Path.read_text
+
+        def tracked_read_text(self, *args, **kwargs):
+            if mir in self.parents:
+                reads.append(self)
+            return orig_read_text(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "read_text", tracked_read_text)
+        s.remember("Beta claim.")
+        assert alpha not in reads
+    finally:
+        s.close()
+
+
+def test_pack_vec_binary_and_legacy_json_compat(tmp_path):
+    import json
+    import struct
+
+    from memstore.store import Store, _pack_vec
+
+    packed = _pack_vec([1.0, -0.5])
+    assert len(packed) == 8
+    assert struct.unpack("<2f", packed) == (1.0, -0.5)
+    with pytest.raises(ValueError, match="float32"):
+        _pack_vec([1e40])
+
+    s = Store(tmp_path / "vec.db", lambda t: [0.25] * 4, dim=4)
+    try:
+        a = s.remember("Binary vector entry.")
+        # Insert a legacy JSON-encoded vector directly to prove compatibility.
+        with s.db:
+            s.db.execute(
+                "INSERT INTO entries(id, kind, claim, rationale, status, tags,"
+                " content_hash, created_at, updated_at)"
+                " VALUES (99, 'decision', 'Legacy JSON vector entry.', NULL, 'active',"
+                " '[]', 'legacy-json-hash', '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+            )
+            s.db.execute(
+                "INSERT INTO fts_entries(rowid, claim, rationale)"
+                " VALUES (99, 'Legacy JSON vector entry.', '')"
+            )
+            s.db.execute(
+                "INSERT INTO vec_entries(entry_id, embedding, status) VALUES (99, ?, 'active')",
+                (json.dumps([0.25] * 4),),
+            )
+        hit_ids = {h["id"] for h in s.recall("vector entry")}
+        assert a["id"] in hit_ids and 99 in hit_ids
+    finally:
+        s.close()
+
+
+def test_schema_creates_query_indexes(store):
+    indexes = {
+        row[0]
+        for row in store.db.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'index'"
+        ).fetchall()
+    }
+    assert "idx_entries_supersedes_id" in indexes
+    assert "idx_entries_status_created" in indexes
+
+    sup_plan = " ".join(
+        row[3]
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM entries WHERE supersedes_id = 1"
+        ).fetchall()
+    )
+    assert "idx_entries_supersedes_id" in sup_plan
+
+    list_plan = " ".join(
+        row[3]
+        for row in store.db.execute(
+            "EXPLAIN QUERY PLAN SELECT id FROM entries"
+            " WHERE status = 'active' ORDER BY created_at DESC, id DESC LIMIT 20"
+        ).fetchall()
+    )
+    assert "idx_entries_status_created" in list_plan
+    assert "USE TEMP B-TREE" not in list_plan
+
+
+def test_mirror_index_stays_empty_when_mirror_disabled(store):
+    a = store.remember("Alpha without mirror.")
+    b = store.remember("Beta without mirror.", supersedes_id=a["id"])
+    store.revise(b["id"], claim="Beta revised without mirror.")
+    store.forget(a["id"])
+    assert store._mirror_index == {}
 
 
 def test_mirror_written_and_updated_on_writes(tmp_path):
@@ -744,7 +886,7 @@ def test_legacy_fts_migrates_to_include_rationale(tmp_path):
 
     s = Store(path, lambda t: [0.1] * 8, dim=8)
     try:
-        assert s.db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert s.db.execute("PRAGMA user_version").fetchone()[0] == 4
         hits = s.recall("specialword")
         assert [h["id"] for h in hits] == [1]
         assert hits[0]["source_host"] is None
@@ -1054,21 +1196,54 @@ def test_dedup_rationale_fill_rolls_back_on_embed_error(tmp_path):
             raise RuntimeError("embedder down")
         return [0.1] * 8
 
-    s = Store(tmp_path / "rollback.db", embed, dim=8)
+    s = Store(tmp_path / "rollback.db", embed, dim=8, mirror_dir=tmp_path / "mir")
     try:
+        md_dir = tmp_path / "mir" / "memory-md" / "decision"
         a = s.remember("Deploy on homelab.")
         should_fail["flag"] = True
         with pytest.raises(RuntimeError, match="embedder down"):
-            s.remember("deploy on homelab.", rationale="reachable over tailnet")
-        # Both entries.rationale and fts_entries must have been rolled back.
+            s.remember("deploy on homelab.", rationale="reachable over tailnet", project="homelab")
+        # entries.rationale, entries.project, fts_entries, and _mirror_index must all roll back.
         entry = s.get(a["id"])
         assert entry["rationale"] is None
+        assert entry["project"] is None
         assert (
             s.db.execute(
                 'SELECT rowid FROM fts_entries WHERE fts_entries MATCH \'"tailnet"\''
             ).fetchall()
             == []
         )
+        assert (md_dir / "deploy-on-homelab.md").exists()
+        assert not (md_dir / "homelab_deploy-on-homelab.md").exists()
+        assert s.forget(a["id"]) is True
+        assert not (md_dir / "deploy-on-homelab.md").exists()
+    finally:
+        s.close()
+
+
+def test_dedup_is_scoped_by_project(tmp_path):
+    from memstore.store import Store
+
+    mir = tmp_path / "scoped"
+    s = Store(tmp_path / "scoped.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
+    try:
+        md_dir = mir / "memory-md" / "decision"
+        a = s.remember("Use Postgres.", project="app-a")
+        b = s.remember("Use Postgres.", project="app-b")
+        assert a["id"] != b["id"]
+        assert a["deduplicated"] is False and b["deduplicated"] is False
+        assert [e["id"] for e in s.list_entries(project="app-a")] == [a["id"]]
+        assert [e["id"] for e in s.list_entries(project="app-b")] == [b["id"]]
+        assert (md_dir / "app-a_use-postgres.md").exists()
+        assert (md_dir / "app-b_use-postgres.md").exists()
+
+        # Same claim in the same project still deduplicates.
+        b_dup = s.remember("use postgres.", project="app-b")
+        assert b_dup["id"] == b["id"] and b_dup["deduplicated"] is True
+
+        # Moving b into app-a collides with active a and must raise.
+        with pytest.raises(ValueError, match="already exists"):
+            s.revise(b["id"], project="app-a")
     finally:
         s.close()
 
@@ -1086,3 +1261,142 @@ def test_newer_schema_version_raises(tmp_path):
 
     with pytest.raises(RuntimeError, match="newer than supported"):
         Store(path, lambda t: [0.1] * 8, dim=8)
+
+
+def test_project_field_mirror_filenames_filters_and_lifecycle(tmp_path):
+    import json
+
+    from memstore.store import Store
+
+    mir = tmp_path / "mir"
+    s = Store(
+        tmp_path / "proj.db",
+        lambda t: [0.1] * 8,
+        dim=8,
+        mirror_dir=mir,
+        mirror_format="both",
+    )
+    try:
+        md_dir = mir / "memory-md" / "decision"
+        js_dir = mir / "memory-json" / "decision"
+
+        # Explicit project prefixes both md and json filenames.
+        e1 = s.remember("Use SQLite WAL.", project="shared-agent-memory")
+        assert s.get(e1["id"])["project"] == "shared-agent-memory"
+        md_p = md_dir / "shared-agent-memory_use-sqlite-wal.md"
+        js_p = js_dir / "shared-agent-memory_use-sqlite-wal.json"
+        assert md_p.exists() and js_p.exists()
+        assert "project: shared-agent-memory" in md_p.read_text()
+        assert json.loads(js_p.read_text())[0]["project"] == "shared-agent-memory"
+
+        # Without project, filenames remain <slug>.<ext>.
+        e2 = s.remember("Global user preference.")
+        assert s.get(e2["id"])["project"] is None
+        assert (md_dir / "global-user-preference.md").exists()
+        assert json.loads((js_dir / "global-user-preference.json").read_text())[0]["project"] is None
+
+        # Tag fallback sets project from `project:<name>` while preserving tags.
+        e3 = s.remember("Deploy on NAS.", tags=["project:HomeLab", "ops"])
+        assert s.get(e3["id"])["project"] == "HomeLab"
+        assert s.get(e3["id"])["tags"] == ["project:HomeLab", "ops"]
+        assert (md_dir / "homelab_deploy-on-nas.md").exists()
+
+        # Dedup fills empty project and moves mirror file to prefixed name.
+        d = s.remember("global user preference.", project="shared-agent-memory")
+        assert d["id"] == e2["id"] and d["deduplicated"] is True
+        assert s.get(e2["id"])["project"] == "shared-agent-memory"
+        assert not (md_dir / "global-user-preference.md").exists()
+        assert (md_dir / "shared-agent-memory_global-user-preference.md").exists()
+
+        # In-place revise updates project and renames mirror file.
+        s.revise(e2["id"], project="other-app")
+        assert s.get(e2["id"])["project"] == "other-app"
+        assert not (md_dir / "shared-agent-memory_global-user-preference.md").exists()
+        assert (md_dir / "other-app_global-user-preference.md").exists()
+
+        # Content revise inherits project when omitted.
+        e4 = s.revise(e1["id"], claim="Use SQLite WAL mode.")
+        assert s.get(e4["id"])["project"] == "shared-agent-memory"
+        assert (md_dir / "shared-agent-memory_use-sqlite-wal-mode.md").exists()
+        assert "superseded" in md_p.read_text()
+
+        # list_entries, recall, stats, export
+        assert [e["id"] for e in s.list_entries(project="shared-agent-memory")] == [e4["id"]]
+        assert [e["id"] for e in s.recall("SQLite", project="shared-agent-memory")] == [e4["id"]]
+        # Constant test embedder makes KNN match all entries; project filter isolates HomeLab.
+        assert [e["id"] for e in s.recall("SQLite", project="HomeLab")] == [e3["id"]]
+        assert s.recall("SQLite", project="no-such-project") == []
+        assert s.stats()["by_project"] == {
+            "shared-agent-memory": 2,
+            "HomeLab": 1,
+            "other-app": 1,
+        }
+        assert "  - project: shared-agent-memory" in s.export_markdown_text()
+
+        # Validation
+        with pytest.raises(ValueError):
+            s.list_entries(project="   ")
+        with pytest.raises(ValueError):
+            s.recall("SQLite", project="")
+        with pytest.raises(ValueError):
+            s.remember("Too long.", project="x" * 257)
+    finally:
+        s.close()
+
+
+def test_v3_migration_backfills_project_and_renames_mirrors(tmp_path):
+    import json
+    import sqlite3
+
+    import sqlite_vec
+
+    from memstore.store import Store
+
+    db_path = tmp_path / "v3.db"
+    mir = tmp_path / "mir"
+    old_md = mir / "memory-md" / "decision" / "legacy-decision.md"
+    old_md.parent.mkdir(parents=True)
+    old_md.write_text("old unprefixed mirror")
+
+    db = sqlite3.connect(str(db_path))
+    db.enable_load_extension(True)
+    sqlite_vec.load(db)
+    db.execute(
+        "CREATE TABLE entries (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+        " kind TEXT NOT NULL, claim TEXT NOT NULL, rationale TEXT,"
+        " status TEXT NOT NULL DEFAULT 'active',"
+        " supersedes_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,"
+        " tags TEXT NOT NULL DEFAULT '[]', source_agent TEXT, source_session TEXT,"
+        " source_ref TEXT, source_host TEXT, source_os TEXT, source_os_version TEXT,"
+        " content_hash TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    db.execute("CREATE VIRTUAL TABLE fts_entries USING fts5(claim, rationale)")
+    db.execute(
+        "CREATE VIRTUAL TABLE vec_entries USING vec0("
+        "entry_id INTEGER PRIMARY KEY, embedding float[4] distance_metric=cosine, status TEXT)"
+    )
+    db.execute(
+        "INSERT INTO entries VALUES (1, 'decision', 'Legacy decision.', NULL, 'active',"
+        " NULL, ?, 'pi', NULL, NULL, NULL, NULL, NULL, 'h1',"
+        " '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+        (json.dumps(["project:shared-agent-memory", "ops"]),),
+    )
+    db.execute(
+        "INSERT INTO entries VALUES (2, 'decision', 'Global note.', NULL, 'active',"
+        " NULL, '[]', 'pi', NULL, NULL, NULL, NULL, NULL, 'h2',"
+        " '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+    )
+    db.execute("PRAGMA user_version = 3")
+    db.commit()
+    db.close()
+
+    s = Store(db_path, lambda t: [0.1] * 4, dim=4, mirror_dir=mir)
+    try:
+        assert s.db.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert s.get(1)["project"] == "shared-agent-memory"
+        assert s.get(2)["project"] is None
+        assert not old_md.exists()
+        assert (mir / "memory-md" / "decision" / "shared-agent-memory_legacy-decision.md").exists()
+        assert (mir / "memory-md" / "decision" / "global-note.md").exists()
+    finally:
+        s.close()

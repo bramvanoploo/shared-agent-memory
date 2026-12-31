@@ -11,12 +11,13 @@ import os
 import re
 import shutil
 import sqlite3
+import struct
 import threading
 from pathlib import Path
 from datetime import datetime, timezone
 
 RRF_K = 60
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MAX_CLAIM_CHARS = 20000
 MAX_RATIONALE_CHARS = 20000
 MAX_QUERY_CHARS = 2000
@@ -30,9 +31,91 @@ SIMILAR_LIMIT = 3
 _ENTRY_COLS = (
     "id, kind, claim, rationale, status, supersedes_id, tags,"
     " source_agent, source_session, source_ref,"
-    " source_host, source_os, source_os_version,"
+    " source_host, source_os, source_os_version, project,"
     " created_at, updated_at"
 )
+
+_MIRROR_SELECT = (
+    "SELECT id, kind, claim, rationale, status, supersedes_id, tags,"
+    " source_agent, source_session, source_host, source_os,"
+    " source_os_version, project, created_at FROM entries"
+)
+
+
+def _pack_vec(vec) -> bytes:
+    """Pack a float vector as a compact little-endian float32 blob for sqlite-vec."""
+    try:
+        return struct.pack(f"<{len(vec)}f", *vec)
+    except OverflowError as e:
+        raise ValueError("embedding value out of float32 range") from e
+
+
+def _project_from_tags(tags) -> str | None:
+    """Return the first non-empty project name from `project:<name>` tags, if any."""
+    for tag in tags:
+        if isinstance(tag, str) and tag.startswith("project:"):
+            name = tag[len("project:") :].strip()
+            if name:
+                return name[:MAX_META_CHARS]
+    return None
+
+
+def _mirror_key(
+    entry_id: int, kind: str, claim: str, project: str | None = None
+) -> tuple[str, str]:
+    subdir = _slug(kind) or "misc"
+    claim_slug = _slug(claim) or str(entry_id)
+    proj_slug = _slug(project) if project else ""
+    stem = f"{proj_slug}_{claim_slug}" if proj_slug else claim_slug
+    return (subdir, stem)
+
+
+def _render_mirror_group(fmt: str, group: list) -> str:
+    if fmt == "md":
+        return "\n---\n\n".join(_entry_md(row) for row in group)
+    return json.dumps([_entry_json(row) for row in group], indent=2) + "\n"
+
+
+def _write_mirror_file(path: Path, body: str) -> None:
+    # Skip unchanged files so writes avoid unnecessary disk churn.
+    try:
+        if path.read_text(encoding="utf-8") == body:
+            return
+    except (OSError, UnicodeDecodeError):
+        pass
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(body, encoding="utf-8")
+    tmp.replace(path)
+
+
+def _ensure_provenance_columns(db: sqlite3.Connection) -> None:
+    """Add missing provenance/project columns and backfill project from tags once."""
+    cols = {
+        row[1]
+        for row in db.execute("PRAGMA table_info(entries)").fetchall()
+    }
+    for col in ("source_host", "source_os", "source_os_version"):
+        if col not in cols:
+            db.execute(f"ALTER TABLE entries ADD COLUMN {col} TEXT")
+    if "project" not in cols:
+        db.execute("ALTER TABLE entries ADD COLUMN project TEXT")
+        rows = db.execute(
+            "SELECT id, tags FROM entries WHERE project IS NULL AND tags LIKE '%project:%'"
+        ).fetchall()
+        for entry_id, tags_json in rows:
+            proj = _project_from_tags(json.loads(tags_json))
+            if proj:
+                db.execute(
+                    "UPDATE entries SET project = ? WHERE id = ?",
+                    (proj, entry_id),
+                )
+
+
+def _prune_empty_dir(path: Path) -> None:
+    try:
+        path.rmdir()
+    except OSError:
+        pass
 
 
 def _embed_text(claim: str, rationale: str | None) -> str:
@@ -54,8 +137,9 @@ def _row_to_entry(row, *, score: float | None = None) -> dict:
         "source_host": row[10],
         "source_os": row[11],
         "source_os_version": row[12],
-        "created_at": row[13],
-        "updated_at": row[14],
+        "project": row[13],
+        "created_at": row[14],
+        "updated_at": row[15],
     }
     if score is not None:
         entry["score"] = score
@@ -130,6 +214,7 @@ def _entry_json(row) -> dict:
         source_host,
         source_os,
         source_os_version,
+        project,
         created_at,
     ) = row
     return {
@@ -145,6 +230,7 @@ def _entry_json(row) -> dict:
         "source_host": source_host,
         "source_os": source_os,
         "source_os_version": source_os_version,
+        "project": project,
         "created_at": created_at,
     }
 
@@ -169,11 +255,14 @@ def _entry_md(row) -> str:
         source_host,
         source_os,
         source_os_version,
+        project,
         created_at,
     ) = row
     lines = [f"#{entry_id} {kind} — {status}", "", claim, ""]
     if rationale:
         lines.append(f"rationale: {rationale}")
+    if project:
+        lines.append(f"project: {project}")
     tags = json.loads(tags_json)
     if tags:
         lines.append(f"tags: {', '.join(tags)}")
@@ -212,29 +301,39 @@ class Store:
             raise ValueError("mirror_format must be 'md', 'json', or 'both'")
         self.mirror_dir = Path(mirror_dir) if mirror_dir else None
         self.mirror_format = mirror_format
+        self._mirror_index: dict[tuple[str, str], set[int]] = {}
         if self.mirror_dir:
             self.mirror_dir.mkdir(parents=True, exist_ok=True)
             self._mirror()  # catch-up: a mode/format switch syncs on restart
 
+    def _mirror_index_add(self, key: tuple[str, str], entry_id: int) -> None:
+        if self.mirror_dir is not None:
+            self._mirror_index.setdefault(key, set()).add(entry_id)
+
+    def _mirror_index_remove(self, key: tuple[str, str], entry_id: int) -> None:
+        if self.mirror_dir is None:
+            return
+        ids = self._mirror_index.get(key)
+        if ids is None:
+            return
+        ids.discard(entry_id)
+        if not ids:
+            self._mirror_index.pop(key, None)
+
     def _mirror(self) -> None:
-        """Regenerate the per-entry mirrors; no-op when mirror_dir is unset.
+        """Full startup sync for per-entry mirrors; no-op when mirror_dir is unset.
         Layout per format: memory-<fmt>/<kind>/<slug>.<fmt>, one file per
-        (kind, slug) with same-slug entries merged; stale files in active
-        trees and the unused format's tree are removed. The lock covers read
-        AND file writes: a writer that mirrors an older snapshot must not
-        delete a newer writer's files.
-        shortcut: re-reads all rows and re-scans the tree per write; fine up
-        to ~10k entries (embed latency dominates anyway), switch to per-slug
-        incremental mirroring if bulk imports ever exceed that."""
+        (kind, slug) with same-slug entries merged; rebuilds _mirror_index,
+        prunes stale files/empty dirs, removes the unused format's tree, and
+        repairs any corrupt files. Subsequent writes use _mirror_targets()."""
         if self.mirror_dir is None:
             return
         active = {"md", "json"} if self.mirror_format == "both" else {self.mirror_format}
         with self._lock:
-            rows = self.db.execute(
-                "SELECT id, kind, claim, rationale, status, supersedes_id, tags,"
-                " source_agent, source_session, source_host, source_os,"
-                " source_os_version, created_at FROM entries ORDER BY id"
-            ).fetchall()
+            rows = self.db.execute(f"{_MIRROR_SELECT} ORDER BY id").fetchall()
+            self._mirror_index = {}
+            for row in rows:
+                self._mirror_index_add(_mirror_key(row[0], row[1], row[2], row[12]), row[0])
             for fmt in ("md", "json"):
                 if fmt in active:
                     self._sync_mirror_format(fmt, rows)
@@ -249,35 +348,52 @@ class Store:
         # One file per (kind, slug); entries sharing a slug merge into it.
         grouped: dict[tuple[str, str], list] = {}
         for row in rows:
-            subdir = _slug(row[1]) or "misc"
-            slug = _slug(row[2]) or str(row[0])
-            grouped.setdefault((subdir, slug), []).append(row)
+            grouped.setdefault(_mirror_key(row[0], row[1], row[2], row[12]), []).append(row)
         wanted = set()
         for (subdir, slug), group in grouped.items():
             wanted.add(f"{subdir}/{slug}.{fmt}")
             kind_dir = root / subdir
             kind_dir.mkdir(parents=True, exist_ok=True)
-            if fmt == "md":
-                body = "\n---\n\n".join(_entry_md(row) for row in group)
-            else:
-                body = json.dumps(
-                    [_entry_json(row) for row in group], indent=2
-                ) + "\n"
-            path = kind_dir / f"{slug}.{fmt}"
-            # Skip unchanged files: a bulk import must not rewrite the
-            # whole mirror on every write (that is O(n^2) file churn).
-            try:
-                if path.read_text(encoding="utf-8") == body:
-                    continue
-            except (OSError, UnicodeDecodeError):
-                pass
-            tmp = kind_dir / f"{slug}.{fmt}.tmp"
-            tmp.write_text(body, encoding="utf-8")
-            tmp.replace(path)
+            _write_mirror_file(
+                kind_dir / f"{slug}.{fmt}", _render_mirror_group(fmt, group)
+            )
         for path in root.rglob(f"*.{fmt}"):
             rel = os.path.relpath(path, root).replace(os.sep, "/")
             if rel not in wanted:
                 path.unlink()
+                _prune_empty_dir(path.parent)
+
+    def _mirror_targets(self, targets: set[tuple[str, str]]) -> None:
+        """Incrementally update mirror files for the given (kind, slug) keys.
+        The lock covers DB reads AND file writes so a writer cannot overwrite
+        or delete a newer writer's mirror state."""
+        if self.mirror_dir is None or not targets:
+            return
+        active = {"md", "json"} if self.mirror_format == "both" else {self.mirror_format}
+        with self._lock:
+            for key in targets:
+                subdir, slug = key
+                ids = sorted(self._mirror_index.get(key, ()))
+                group = []
+                if ids:
+                    placeholders = ",".join("?" for _ in ids)
+                    group = self.db.execute(
+                        f"{_MIRROR_SELECT} WHERE id IN ({placeholders}) ORDER BY id",
+                        ids,
+                    ).fetchall()
+                if not group:
+                    for fmt in active:
+                        path = self.mirror_dir / f"memory-{fmt}" / subdir / f"{slug}.{fmt}"
+                        path.unlink(missing_ok=True)
+                        _prune_empty_dir(path.parent)
+                else:
+                    for fmt in active:
+                        kind_dir = self.mirror_dir / f"memory-{fmt}" / subdir
+                        kind_dir.mkdir(parents=True, exist_ok=True)
+                        _write_mirror_file(
+                            kind_dir / f"{slug}.{fmt}",
+                            _render_mirror_group(fmt, group),
+                        )
 
     def _create_schema(self):
         with self.db:
@@ -302,6 +418,7 @@ class Store:
                     source_host TEXT,
                     source_os TEXT,
                     source_os_version TEXT,
+                    project TEXT,
                     content_hash TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -310,20 +427,18 @@ class Store:
             self.db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_entries_content_hash ON entries(content_hash)"
             )
-            self._ensure_provenance_columns()
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_entries_supersedes_id ON entries(supersedes_id)"
+            )
+            self.db.execute(
+                "CREATE INDEX IF NOT EXISTS idx_entries_status_created "
+                "ON entries(status, created_at DESC, id DESC)"
+            )
+            _ensure_provenance_columns(self.db)
             self._ensure_fts_table()
             self._ensure_vec_table()
             if version < SCHEMA_VERSION:
                 self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
-
-    def _ensure_provenance_columns(self):
-        cols = {
-            row[1]
-            for row in self.db.execute("PRAGMA table_info(entries)").fetchall()
-        }
-        for col in ("source_host", "source_os", "source_os_version"):
-            if col not in cols:
-                self.db.execute(f"ALTER TABLE entries ADD COLUMN {col} TEXT")
 
     def _ensure_fts_table(self):
         row = self.db.execute(
@@ -414,6 +529,7 @@ class Store:
         source_host=None,
         source_os=None,
         source_os_version=None,
+        project=None,
     ) -> dict:
         _validate_text(claim, "claim", MAX_CLAIM_CHARS, required=True)
         _validate_text(rationale, "rationale", MAX_RATIONALE_CHARS)
@@ -424,33 +540,59 @@ class Store:
         _validate_text(source_host, "source_host", MAX_META_CHARS)
         _validate_text(source_os, "source_os", MAX_META_CHARS)
         _validate_text(source_os_version, "source_os_version", MAX_META_CHARS)
+        _validate_text(project, "project", MAX_META_CHARS)
         if supersedes_id is not None and (not isinstance(supersedes_id, int) or isinstance(supersedes_id, bool)):
             raise ValueError("supersedes_id must be an integer")
         content_hash = hashlib.sha256(normalize_claim(claim).encode()).hexdigest()
         tag_list = _normalize_tags(tags)
+        effective_project = project.strip() if isinstance(project, str) and project.strip() else _project_from_tags(tag_list)
         with self._lock:
-            hit, reembed_text, undo = self._dedup_hit(
-                content_hash, claim, rationale, tag_list, supersedes_id=supersedes_id
+            hit, reembed_text, undo, dedup_keys = self._dedup_hit(
+                content_hash,
+                claim,
+                rationale,
+                tag_list,
+                effective_project,
+                supersedes_id=supersedes_id,
             )
+            if hit and len(dedup_keys) == 2:
+                self._mirror_index_remove(dedup_keys[0], hit["id"])
+                self._mirror_index_add(dedup_keys[1], hit["id"])
         if hit:
             if reembed_text is not None:
                 self._finish_dedup_reembed(hit["id"], reembed_text, undo)
-            self._mirror()
+            self._mirror_targets(set(dedup_keys))
             return hit
         # Embed outside the lock: the embedder is a network call (seconds at
         # worst) and must not block other readers/writers or /health while it runs.
         vec = self._embed_checked(_embed_text(claim, rationale))
         reembed_text = None
+        targets: set[tuple[str, str]] = set()
         with self._lock:
             # Re-check: a concurrent writer may have inserted the same claim
             # while we were embedding.
-            hit, reembed_text, undo = self._dedup_hit(
-                content_hash, claim, rationale, tag_list, supersedes_id=supersedes_id
+            hit, reembed_text, undo, dedup_keys = self._dedup_hit(
+                content_hash,
+                claim,
+                rationale,
+                tag_list,
+                effective_project,
+                supersedes_id=supersedes_id,
             )
             if hit:
                 result = hit
+                if len(dedup_keys) == 2:
+                    self._mirror_index_remove(dedup_keys[0], hit["id"])
+                    self._mirror_index_add(dedup_keys[1], hit["id"])
+                targets.update(dedup_keys)
             else:
+                sup_row = None
                 with self.db:
+                    if self.mirror_dir is not None and supersedes_id is not None:
+                        sup_row = self.db.execute(
+                            "SELECT id, kind, claim, project FROM entries WHERE id = ?",
+                            (supersedes_id,),
+                        ).fetchone()
                     similar = self._find_similar(vec, exclude_id=supersedes_id)
                     result = self._insert_entry(
                         claim,
@@ -464,14 +606,21 @@ class Store:
                         source_host,
                         source_os,
                         source_os_version,
+                        effective_project,
                         content_hash,
                         vec,
                     )
                     if similar:
                         result["similar"] = similar
+                if self.mirror_dir is not None:
+                    new_key = _mirror_key(result["id"], kind, claim, effective_project)
+                    self._mirror_index_add(new_key, result["id"])
+                    targets.add(new_key)
+                    if sup_row is not None:
+                        targets.add(_mirror_key(sup_row[0], sup_row[1], sup_row[2], sup_row[3]))
         if reembed_text is not None:
             self._finish_dedup_reembed(result["id"], reembed_text, undo)
-        self._mirror()
+        self._mirror_targets(targets)
         return result
 
     def _find_similar(self, vec: list[float], *, exclude_id: int | None = None) -> list[dict]:
@@ -480,7 +629,7 @@ class Store:
         rows = self.db.execute(
             "SELECT entry_id, distance FROM vec_entries "
             "WHERE embedding MATCH ? AND k = ? AND status = 'active'",
-            (json.dumps(vec), SIMILAR_LIMIT + 1),
+            (_pack_vec(vec), SIMILAR_LIMIT + 1),
         ).fetchall()
         matched = [
             (eid, dist)
@@ -505,30 +654,47 @@ class Store:
             if eid in claims
         ]
 
-    def _dedup_hit(self, content_hash, claim, rationale, tag_list, *, supersedes_id=None):
+    def _dedup_hit(
+        self, content_hash, claim, rationale, tag_list, project=None, *, supersedes_id=None
+    ):
         """Merge into the active entry with this content hash, if any. Caller holds the lock.
 
-        Returns (hit, reembed_text, undo): when the merge fills an empty rationale,
-        reembed_text is the claim+rationale text to embed outside the lock; undo
-        restores the old rationale if that embedding fails."""
+        Returns (hit, reembed_text, undo, mirror_keys): when the merge fills an empty
+        rationale, reembed_text is the claim+rationale text to embed outside the lock;
+        undo restores the old rationale if that embedding fails. mirror_keys is
+        (old_key,) or (old_key, new_key) if filling project changed the mirror key."""
         with self.db:
-            existing = self.db.execute(
-                "SELECT id, rationale, tags FROM entries"
-                " WHERE content_hash = ? AND status = 'active'",
-                (content_hash,),
-            ).fetchone()
+            if project is None:
+                existing = self.db.execute(
+                    "SELECT id, kind, claim, rationale, tags, project FROM entries"
+                    " WHERE content_hash = ? AND status = 'active' AND project IS NULL"
+                    " ORDER BY id ASC LIMIT 1",
+                    (content_hash,),
+                ).fetchone()
+            else:
+                existing = self.db.execute(
+                    "SELECT id, kind, claim, rationale, tags, project FROM entries"
+                    " WHERE content_hash = ? AND status = 'active'"
+                    " AND (project = ? OR project IS NULL)"
+                    " ORDER BY (project IS NULL) ASC, id ASC LIMIT 1",
+                    (content_hash, project),
+                ).fetchone()
             if not existing:
-                return None, None, None
+                return None, None, None, ()
             if supersedes_id is not None:
                 raise ValueError(
                     "supersedes_id cannot be combined with a duplicate of an existing active entry"
                 )
-            old_rationale = existing[1]
-            changed = self._merge_existing(
-                existing[0], old_rationale, existing[2], rationale, tag_list
+            old_rationale = existing[3]
+            old_project = existing[5]
+            changed, new_project = self._merge_existing(
+                existing[0], old_rationale, existing[4], old_project, rationale, tag_list, project
             )
             reembed_text = _embed_text(claim, rationale) if changed else None
             hit = {"id": existing[0], "status": "active", "deduplicated": True}
+            old_key = _mirror_key(existing[0], existing[1], existing[2], old_project)
+            new_key = _mirror_key(existing[0], existing[1], existing[2], new_project)
+            mirror_keys = (old_key, new_key) if old_key != new_key else (old_key,)
             undo = None
             if changed:
                 entry_id = existing[0]
@@ -537,15 +703,19 @@ class Store:
                     with self._lock:
                         with self.db:
                             self.db.execute(
-                                "UPDATE entries SET rationale = ?, updated_at = ? WHERE id = ?",
-                                (old_rationale, _now(), entry_id),
+                                "UPDATE entries SET rationale = ?, project = ?, updated_at = ?"
+                                " WHERE id = ?",
+                                (old_rationale, old_project, _now(), entry_id),
                             )
                             self.db.execute(
                                 "UPDATE fts_entries SET rationale = ? WHERE rowid = ?",
                                 (old_rationale or "", entry_id),
                             )
+                        if old_key != new_key:
+                            self._mirror_index_remove(new_key, entry_id)
+                            self._mirror_index_add(old_key, entry_id)
 
-            return hit, reembed_text, undo
+            return hit, reembed_text, undo, mirror_keys
 
     def _finish_dedup_reembed(self, entry_id: int, text: str, undo) -> None:
         try:
@@ -561,7 +731,7 @@ class Store:
             with self.db:
                 self.db.execute(
                     "UPDATE vec_entries SET embedding = ? WHERE entry_id = ?",
-                    (json.dumps(vec), entry_id),
+                    (_pack_vec(vec), entry_id),
                 )
 
     def _embed_checked(self, text: str) -> list[float]:
@@ -572,23 +742,28 @@ class Store:
             )
         return vec
 
-    def _merge_existing(self, entry_id, old_rationale, old_tags_json, rationale, tag_list) -> bool:
+    def _merge_existing(
+        self, entry_id, old_rationale, old_tags_json, old_project, rationale, tag_list, project
+    ) -> tuple[bool, str | None]:
         merged_tags = json.loads(old_tags_json)
         merged_tags += [t for t in tag_list if t not in merged_tags]
         new_rationale = old_rationale
         if rationale and not old_rationale:
             new_rationale = rationale
+        new_project = old_project
+        if project and not old_project:
+            new_project = project
         self.db.execute(
-            "UPDATE entries SET rationale = ?, tags = ?, updated_at = ? WHERE id = ?",
-            (new_rationale, json.dumps(merged_tags), _now(), entry_id),
+            "UPDATE entries SET rationale = ?, tags = ?, project = ?, updated_at = ? WHERE id = ?",
+            (new_rationale, json.dumps(merged_tags), new_project, _now(), entry_id),
         )
         if new_rationale != old_rationale:
             self.db.execute(
                 "UPDATE fts_entries SET rationale = ? WHERE rowid = ?",
                 (new_rationale or "", entry_id),
             )
-            return True
-        return False
+            return True, new_project
+        return False, new_project
 
     def _insert_entry(
         self,
@@ -603,6 +778,7 @@ class Store:
         source_host,
         source_os,
         source_os_version,
+        project,
         content_hash,
         vec,
     ) -> dict:
@@ -610,9 +786,9 @@ class Store:
         cur = self.db.execute(
             "INSERT INTO entries(kind, claim, rationale, status, supersedes_id,"
             " tags, source_agent, source_session, source_ref,"
-            " source_host, source_os, source_os_version,"
+            " source_host, source_os, source_os_version, project,"
             " content_hash, created_at, updated_at)"
-            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 kind,
                 claim,
@@ -626,6 +802,7 @@ class Store:
                 source_host,
                 source_os,
                 source_os_version,
+                project,
                 content_hash,
                 now,
                 now,
@@ -638,7 +815,7 @@ class Store:
         )
         self.db.execute(
             "INSERT INTO vec_entries(entry_id, embedding, status) VALUES (?,?,?)",
-            (entry_id, json.dumps(vec), "active"),
+            (entry_id, _pack_vec(vec), "active"),
         )
         if supersedes_id is not None:
             self.db.execute(
@@ -667,6 +844,7 @@ class Store:
         source_host=None,
         source_os=None,
         source_os_version=None,
+        project=None,
     ) -> dict:
         if status is not None:
             if status not in ("active", "superseded", "rejected"):
@@ -684,20 +862,27 @@ class Store:
         _validate_text(source_host, "source_host", MAX_META_CHARS)
         _validate_text(source_os, "source_os", MAX_META_CHARS)
         _validate_text(source_os_version, "source_os_version", MAX_META_CHARS)
+        _validate_text(project, "project", MAX_META_CHARS)
+        explicit_project = project.strip() if isinstance(project, str) and project.strip() else None
         new_tags = _normalize_tags(tags) if tags is not None else None
         result = None
+        old_key = None
+        in_place_new_key = None
         with self._lock:
             with self.db:
                 row = self.db.execute(
-                    "SELECT kind, claim, rationale, status, tags FROM entries WHERE id = ?",
+                    "SELECT kind, claim, rationale, status, tags, project FROM entries WHERE id = ?",
                     (entry_id,),
                 ).fetchone()
                 if row is None:
                     raise LookupError(f"no entry {entry_id}")
-                kind, old_claim, old_rationale, old_status, old_tags_json = row
+                kind, old_claim, old_rationale, old_status, old_tags_json, old_project = row
+                if self.mirror_dir is not None:
+                    old_key = _mirror_key(entry_id, kind, old_claim, old_project)
                 new_claim = claim if claim is not None else old_claim
                 new_rationale = rationale if rationale is not None else old_rationale
                 effective_tags = new_tags if new_tags is not None else json.loads(old_tags_json)
+                effective_project = explicit_project if explicit_project is not None else old_project
                 content_changed = (
                     normalize_claim(new_claim) != normalize_claim(old_claim)
                     or new_rationale != old_rationale
@@ -712,14 +897,35 @@ class Store:
                         raise ValueError(
                             "cannot reactivate a superseded or rejected entry"
                         )
+                    if effective_project != old_project and new_status == "active":
+                        dup_hash = hashlib.sha256(
+                            normalize_claim(new_claim).encode()
+                        ).hexdigest()
+                        if effective_project is None:
+                            duplicate = self.db.execute(
+                                "SELECT id FROM entries WHERE content_hash = ? "
+                                "AND status = 'active' AND project IS NULL AND id != ?",
+                                (dup_hash, entry_id),
+                            ).fetchone()
+                        else:
+                            duplicate = self.db.execute(
+                                "SELECT id FROM entries WHERE content_hash = ? "
+                                "AND status = 'active' AND project = ? AND id != ?",
+                                (dup_hash, effective_project, entry_id),
+                            ).fetchone()
+                        if duplicate:
+                            raise ValueError(
+                                "revised claim already exists as an active entry"
+                            )
                     self.db.execute(
                         "UPDATE entries SET claim = ?, rationale = ?, status = ?, "
-                        "tags = ?, updated_at = ? WHERE id = ?",
+                        "tags = ?, project = ?, updated_at = ? WHERE id = ?",
                         (
                             new_claim,
                             new_rationale,
                             new_status,
                             json.dumps(effective_tags),
+                            effective_project,
                             _now(),
                             entry_id,
                         ),
@@ -736,6 +942,8 @@ class Store:
                         "deduplicated": False,
                         "created": False,
                     }
+                    if self.mirror_dir is not None:
+                        in_place_new_key = _mirror_key(entry_id, kind, new_claim, effective_project)
                 else:
                     if old_status != "active":
                         raise ValueError(
@@ -744,11 +952,16 @@ class Store:
                     content_hash = hashlib.sha256(
                         normalize_claim(new_claim).encode()
                     ).hexdigest()
+            if result is not None and old_key is not None and old_key != in_place_new_key:
+                self._mirror_index_remove(old_key, entry_id)
+                self._mirror_index_add(in_place_new_key, entry_id)
         if result is not None:
-            self._mirror()
+            if old_key is not None:
+                self._mirror_targets({old_key, in_place_new_key})
             return result
         # Embed outside the lock (see remember).
         vec = self._embed_checked(_embed_text(new_claim, new_rationale))
+        new_key = None
         with self._lock:
             with self.db:
                 row = self.db.execute(
@@ -760,11 +973,18 @@ class Store:
                     raise ValueError(
                         "entry is no longer active; revise aborted"
                     )
-                duplicate = self.db.execute(
-                    "SELECT id FROM entries WHERE content_hash = ? "
-                    "AND status = 'active' AND id != ?",
-                    (content_hash, entry_id),
-                ).fetchone()
+                if effective_project is None:
+                    duplicate = self.db.execute(
+                        "SELECT id FROM entries WHERE content_hash = ? "
+                        "AND status = 'active' AND project IS NULL AND id != ?",
+                        (content_hash, entry_id),
+                    ).fetchone()
+                else:
+                    duplicate = self.db.execute(
+                        "SELECT id FROM entries WHERE content_hash = ? "
+                        "AND status = 'active' AND project = ? AND id != ?",
+                        (content_hash, effective_project, entry_id),
+                    ).fetchone()
                 if duplicate:
                     raise ValueError(
                         "revised claim already exists as an active entry"
@@ -781,15 +1001,32 @@ class Store:
                     source_host,
                     source_os,
                     source_os_version,
+                    effective_project,
                     content_hash,
                     vec,
                 )
                 result["created"] = True
-        self._mirror()
+            if self.mirror_dir is not None:
+                new_key = _mirror_key(result["id"], kind, new_claim, effective_project)
+                self._mirror_index_add(new_key, result["id"])
+        if old_key is not None and new_key is not None:
+            self._mirror_targets({old_key, new_key})
         return result
 
     def forget(self, entry_id: int) -> bool:
+        targets: set[tuple[str, str]] = set()
         with self._lock:
+            target_row = None
+            child_rows = ()
+            if self.mirror_dir is not None:
+                target_row = self.db.execute(
+                    "SELECT id, kind, claim, project FROM entries WHERE id = ?", (entry_id,)
+                ).fetchone()
+                if target_row is None:
+                    return False
+                child_rows = self.db.execute(
+                    "SELECT id, kind, claim, project FROM entries WHERE supersedes_id = ?", (entry_id,)
+                ).fetchall()
             with self.db:
                 cur = self.db.execute("DELETE FROM entries WHERE id = ?", (entry_id,))
                 if cur.rowcount == 0:
@@ -799,7 +1036,13 @@ class Store:
                     "DELETE FROM vec_entries WHERE entry_id = ?", (entry_id,)
                 )
                 # FK ON DELETE SET NULL nulls successors' supersedes_id
-        self._mirror()
+            if target_row is not None:
+                old_key = _mirror_key(target_row[0], target_row[1], target_row[2], target_row[3])
+                self._mirror_index_remove(old_key, entry_id)
+                targets = {old_key} | {
+                    _mirror_key(r[0], r[1], r[2], r[3]) for r in child_rows
+                }
+        self._mirror_targets(targets)
         return True
 
     # -- reads ----------------------------------------------------------------
@@ -812,6 +1055,7 @@ class Store:
         tags=None,
         include_superseded: bool = False,
         since=None,
+        project: str | None = None,
     ) -> list[dict]:
         if not isinstance(query, str):
             raise ValueError("query must be a string")
@@ -820,6 +1064,7 @@ class Store:
         if not isinstance(limit, int) or isinstance(limit, bool):
             raise ValueError("limit must be an integer")
         limit = max(1, min(100, limit))
+        _validate_text(project, "project", MAX_META_CHARS, required=project is not None)
         normalized_tags = _normalize_tags(tags) if tags is not None else None
         tokens = re.findall(r"\w+", query, re.UNICODE)
         if not tokens:
@@ -836,6 +1081,9 @@ class Store:
         entry_params: list = []
         if not include_superseded:
             entry_clauses.append("e.status = 'active'")
+        if project is not None:
+            entry_clauses.append("e.project = ?")
+            entry_params.append(project)
         if normalized_tags:
             tag_ph = ",".join("?" for _ in normalized_tags)
             entry_clauses.append(
@@ -857,8 +1105,8 @@ class Store:
                     "SELECT entry_id FROM vec_entries "
                     "WHERE embedding MATCH ? AND k = ? AND status = 'active'"
                 )
-            knn_params: list = [json.dumps(qvec), pool]
-            if normalized_tags or since is not None:
+            knn_params: list = [_pack_vec(qvec), pool]
+            if project is not None or normalized_tags or since is not None:
                 knn_sql += (
                     " AND entry_id IN (SELECT e.id FROM entries e WHERE "
                     + " AND ".join(entry_clauses)
@@ -881,9 +1129,19 @@ class Store:
             ).fetchall()
             for rank, (entry_id,) in enumerate(rows, 1):
                 scores[entry_id] = scores.get(entry_id, 0.0) + 1.0 / (RRF_K + rank)
-            return self._hydrate(scores, limit, normalized_tags, include_superseded, since)
+            return self._hydrate(
+                scores, limit, normalized_tags, include_superseded, since, project
+            )
 
-    def _hydrate(self, scores: dict, limit: int, tags, include_superseded: bool, since):
+    def _hydrate(
+        self,
+        scores: dict,
+        limit: int,
+        tags,
+        include_superseded: bool,
+        since,
+        project: str | None = None,
+    ):
         if not scores:
             return []
         placeholders = ",".join("?" for _ in scores)
@@ -897,6 +1155,8 @@ class Store:
         results = []
         for row in rows:
             entry = _row_to_entry(row, score=scores[row[0]])
+            if project is not None and entry["project"] != project:
+                continue
             if wanted_tags and not (wanted_tags & set(entry["tags"])):
                 continue
             if since and entry["created_at"] < since:
@@ -958,6 +1218,7 @@ class Store:
         source_agent: str | None = None,
         source_host: str | None = None,
         source_os: str | None = None,
+        project: str | None = None,
         status: str | None = "active",
     ) -> list[dict]:
         if not isinstance(limit, int) or isinstance(limit, bool):
@@ -974,6 +1235,9 @@ class Store:
         )
         _validate_text(
             source_os, "source_os", MAX_META_CHARS, required=source_os is not None
+        )
+        _validate_text(
+            project, "project", MAX_META_CHARS, required=project is not None
         )
         normalized_tags = _normalize_tags(tags) if tags is not None else None
         if since is not None:
@@ -999,6 +1263,9 @@ class Store:
         if source_os is not None:
             clauses.append("source_os = ?")
             params.append(source_os)
+        if project is not None:
+            clauses.append("project = ?")
+            params.append(project)
         if since is not None:
             clauses.append("created_at >= ?")
             params.append(since)
@@ -1048,6 +1315,12 @@ class Store:
                     "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
                 ).fetchall()
             )
+            by_project = dict(
+                self.db.execute(
+                    "SELECT COALESCE(project, 'none'), COUNT(*) "
+                    "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
+                ).fetchall()
+            )
             tag_rows = self.db.execute(
                 "SELECT j.value, COUNT(*) AS cnt FROM entries e, json_each(e.tags) j "
                 "WHERE e.status = 'active' GROUP BY j.value ORDER BY cnt DESC, j.value ASC LIMIT 20"
@@ -1059,6 +1332,7 @@ class Store:
                 "by_agent": by_agent,
                 "by_host": by_host,
                 "by_os": by_os,
+                "by_project": by_project,
                 "top_tags": [{"tag": t, "count": c} for t, c in tag_rows],
             }
 
@@ -1076,7 +1350,7 @@ class Store:
         with self._lock:
             rows = self.db.execute(
                 "SELECT id, kind, claim, rationale, status, supersedes_id, tags,"
-                " source_agent, source_host, source_os, source_os_version,"
+                " source_agent, source_host, source_os, source_os_version, project,"
                 " created_at FROM entries ORDER BY id"
             ).fetchall()
             lines = ["# Memory export", ""]
@@ -1098,6 +1372,7 @@ class Store:
                     source_host,
                     source_os,
                     source_os_version,
+                    project,
                     created_at,
                 ) in by_kind[kind]:
                     chain = f" — supersedes #{supersedes_id}" if supersedes_id else ""
@@ -1107,6 +1382,8 @@ class Store:
                     )
                     if rationale:
                         lines.append(f"  - rationale: {rationale}")
+                    if project:
+                        lines.append(f"  - project: {project}")
                     tags = json.loads(tags_json)
                     if tags:
                         lines.append(f"  - tags: {', '.join(tags)}")

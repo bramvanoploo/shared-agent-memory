@@ -152,8 +152,9 @@ def test_reembed_migrates_legacy_v1_schema(tmp_path):
     )
     db.execute(
         "INSERT INTO entries VALUES (1, 'decision', 'Legacy v1 claim.',"
-        " 'unique_rationale_token', 'active', NULL, '[]', 'pi', NULL, NULL, 'h',"
-        " '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+        " 'unique_rationale_token', 'active', NULL, ?, 'pi', NULL, NULL, 'h',"
+        " '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+        (json.dumps(["project:demo-app"]),),
     )
     db.execute("INSERT INTO fts_entries(rowid, claim) VALUES (1, 'Legacy v1 claim.')")
     db.execute(
@@ -173,11 +174,12 @@ def test_reembed_migrates_legacy_v1_schema(tmp_path):
 
     s = Store(db_path, lambda t: [0.2] * 6, dim=6)
     try:
-        assert s.db.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert s.db.execute("PRAGMA user_version").fetchone()[0] == 4
         hits = s.recall("unique_rationale_token")
         assert [h["id"] for h in hits] == [1]
         assert hits[0]["source_host"] is None
         assert hits[0]["source_os"] is None
         assert hits[0]["source_os_version"] is None
+        assert hits[0]["project"] == "demo-app"
     finally:
         s.close()

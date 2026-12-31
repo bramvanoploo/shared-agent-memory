@@ -25,31 +25,36 @@ Point any MCP client at the streamable-HTTP endpoint. Example for OpenCode
 The `headers` block is optional — any `X-Memory-Agent`, `X-Memory-Host`,
 `X-Memory-OS`, or `X-Memory-OS-Version` header acts as a fallback whenever a
 `remember` or `revise` call omits the corresponding argument (explicit tool
-arguments always win). Setting them once per machine avoids relying on the
-model to pass machine metadata on every write.
+arguments always win). `X-Memory-Project` applies to `remember` only —
+omitting `project` on `revise` always inherits the existing entry's project.
+Setting them once per machine avoids relying on the model to pass machine
+metadata on every write.
 
 The six MCP tools are `remember`, `recall`, `revise`, `forget`, `get`, and
 `list`:
 
 - **`remember`** — store a decision/conclusion/fact (`claim`, optional
-  `rationale`, `kind`, `tags`, `supersedes_id`, `source_agent`,
-  `source_session`, `source_host`, `source_os`, `source_os_version`). Identical
-  normalized claims are deduplicated; close semantic matches (cosine distance
-  `< 0.12`) are returned under `similar` as non-blocking hints.
+  `rationale`, `kind`, `project`, `tags`, `supersedes_id`, `source_agent`,
+  `source_session`, `source_host`, `source_os`, `source_os_version`). If
+  `project` is omitted, it falls back to `X-Memory-Project` or the first
+  `project:<name>` tag. Identical normalized claims are deduplicated; close
+  semantic matches (cosine distance `< 0.12`) are returned under `similar` as
+  non-blocking hints.
 - **`recall`** — hybrid search over `claim` and `rationale` (vector search
-  fused with weighted FTS5: `claim` 2×, `rationale` 1×). Filters (`tags`,
-  `since`, `include_superseded`) apply before ranking.
+  fused with weighted FTS5: `claim` 2×, `rationale` 1×). Filters (`project`,
+  `tags`, `since`, `include_superseded`) apply before ranking.
 - **`revise`** — edit an entry. Changing `claim` or `rationale` creates a
-  successor (old entry becomes `superseded`); `status`/`tags`-only edits update
-  in place. Accepts `source_agent`, `source_session`, `source_host`,
-  `source_os`, and `source_os_version` for successor provenance.
+  successor (old entry becomes `superseded`); `status`/`tags`/`project`-only
+  edits update in place. Accepts `project`, `source_agent`, `source_session`,
+  `source_host`, `source_os`, and `source_os_version` (omitted `project`
+  inherits the existing entry's project).
 - **`forget`** — permanently delete an entry by `id`.
 - **`get`** — fetch a single entry by `id` without calling the embedder; pass
   `include_chain=true` to include the full supersession history chain.
 - **`list`** — browse entries newest-first without calling the embedder; filter
-  by `kind`, `tags`, `since`, `source_agent`, `source_host`, `source_os`, or
-  `status` (`active`, `superseded`, `rejected`, or `all`), with `limit` and
-  `offset`.
+  by `kind`, `project`, `tags`, `since`, `source_agent`, `source_host`,
+  `source_os`, or `status` (`active`, `superseded`, `rejected`, or `all`), with
+  `limit` and `offset`.
 
 Agents should pass their name as `source_agent` and record *why* something
 changed, not just what.
@@ -76,7 +81,7 @@ Configure yourself to use the `shared-agent-memory` MCP server automatically in 
 Tools: `remember`, `recall`, `revise`, `forget`, `get`, `list`.
 - Before significant work or non-trivial choices: `recall` relevant context.
 - Record durable decisions, preferences, root causes, environment quirks, and corrections with `remember` — skip session logs, transient debug steps, or facts already obvious in code or git history.
-- Always pass `rationale` (why), `source_agent="<your-harness-name>"`, `source_session` if known, and concise tags (use `project:<name>` for repo-scoped entries). Pass `source_host`, `source_os`, and `source_os_version` when not already set via `X-Memory-*` MCP headers.
+- Always pass `rationale` (why), `source_agent="<your-harness-name>"`, `source_session` if known, `project="<repo-name>"` for repo-scoped entries, and concise tags (also keep `project:<name>` if you want tag filtering). Pass `source_host`, `source_os`, and `source_os_version` when not already set via `X-Memory-*` MCP headers.
 - When a decision changes, or if `remember` returns `similar` hints for the same topic, use `revise` so history chains via supersession instead of drifting into duplicates.
 - Never store secrets, tokens, or credentials. Use `forget` to remove anything that should not be remembered.
 <!-- /shared-agent-memory -->
@@ -90,18 +95,18 @@ Tools: `remember`, `recall`, `revise`, `forget`, `get`, `list`.
 ## REST
 
 ```
-POST /api/remember         {claim, kind?, rationale?, source_agent?, source_session?,
+POST /api/remember         {claim, kind?, rationale?, project?, source_agent?, source_session?,
                             source_host?, source_os?, source_os_version?,
                             supersedes_id?, tags?}
                            → {id, status, deduplicated, similar?}
-POST /api/recall           {query, limit?, tags?, since?, include_superseded?}
-POST /api/revise           {id, claim?, rationale?, tags?, status?, source_agent?,
+POST /api/recall           {query, limit?, project?, tags?, since?, include_superseded?}
+POST /api/revise           {id, claim?, rationale?, project?, tags?, status?, source_agent?,
                             source_session?, source_host?, source_os?, source_os_version?}
 POST /api/forget           {id}
 GET  /api/entry/{id}       (?chain=1 to include supersession chain)
-POST /api/list             {limit?, offset?, kind?, tags?, since?, source_agent?,
+POST /api/list             {limit?, offset?, kind?, project?, tags?, since?, source_agent?,
                             source_host?, source_os?, status?}
-GET  /api/stats            → {total, by_status, by_kind, by_agent, by_host, by_os, top_tags}
+GET  /api/stats            → {total, by_status, by_kind, by_agent, by_host, by_os, by_project, top_tags}
 GET  /api/export           → Markdown dump of all entries
 GET  /api/backup           → Consistent SQLite snapshot (application/vnd.sqlite3)
 GET  /health
@@ -109,7 +114,9 @@ GET  /health
 
 `POST /api/remember` and `POST /api/revise` also honor `X-Memory-Agent`,
 `X-Memory-Host`, `X-Memory-OS`, and `X-Memory-OS-Version` headers as fallbacks
-when the corresponding JSON field is omitted.
+when the corresponding JSON field is omitted. `X-Memory-Project` applies to
+`POST /api/remember` only; omitting `project` on `POST /api/revise` always
+inherits the existing entry's project.
 
 ## CLI
 
@@ -119,11 +126,11 @@ OS/distro version and sends them via `X-Memory-*` headers (override with
 `--host`, `--os`, `--os-version`).
 
 ```bash
-bin/mem remember --claim "..." --rationale "..." --kind decision --tags a,b --agent opencode [--host H] [--os O] [--os-version V]
-bin/mem recall "query" [--limit 8] [--tags a,b] [--since 2026-01-01] [--all]
+bin/mem remember --claim "..." --rationale "..." --kind decision --project P --tags a,b --agent opencode [--host H] [--os O] [--os-version V]
+bin/mem recall "query" [--limit 8] [--project P] [--tags a,b] [--since 2026-01-01] [--all]
 bin/mem show <id> [--chain]
-bin/mem list [--limit 20] [--offset 0] [--kind K] [--tags a,b] [--since ISO] [--agent A] [--host H] [--os O] [--status active]
-bin/mem revise <id> [--claim "..."] [--rationale "..."] [--status rejected] [--tags a,b] [--host H] [--os O] [--os-version V]
+bin/mem list [--limit 20] [--offset 0] [--kind K] [--project P] [--tags a,b] [--since ISO] [--agent A] [--host H] [--os O] [--status active]
+bin/mem revise <id> [--claim "..."] [--rationale "..."] [--project P] [--status rejected] [--tags a,b] [--host H] [--os O] [--os-version V]
 bin/mem forget <id>
 bin/mem stats
 bin/mem export memory.md

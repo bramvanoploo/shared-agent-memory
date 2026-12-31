@@ -6,7 +6,6 @@ Usage (stop the running service first):
 """
 
 import argparse
-import json
 import math
 import re
 import sqlite3
@@ -14,7 +13,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from memstore.embed import EmbedderClient, EmbedderError
-from memstore.store import EmbeddingDimensionError, SCHEMA_VERSION, _embed_text
+from memstore.store import (
+    EmbeddingDimensionError,
+    SCHEMA_VERSION,
+    _embed_text,
+    _ensure_provenance_columns,
+    _pack_vec,
+)
 
 
 def _check_vec(vec, dim: int) -> None:
@@ -73,7 +78,7 @@ def reembed_db(
             "SELECT id, claim, rationale, status FROM entries ORDER BY id"
         ).fetchall()
 
-        vectors: list[tuple[int, str, str]] = []
+        vectors: list[tuple[int, bytes, str]] = []
         for start in range(0, len(rows), batch_size):
             chunk = rows[start : start + batch_size]
             texts = [_embed_text(row[1], row[2]) for row in chunk]
@@ -88,7 +93,7 @@ def reembed_db(
                         f"embedding has {len(vec)} dims, expected {new_dim}"
                     )
                 _check_vec(vec, new_dim)
-                vectors.append((entry_id, json.dumps(vec), status))
+                vectors.append((entry_id, _pack_vec(vec), status))
 
         db.execute("BEGIN IMMEDIATE")
         try:
@@ -117,13 +122,7 @@ def reembed_db(
                     "INSERT INTO fts_entries(rowid, claim, rationale) "
                     "SELECT id, claim, COALESCE(rationale, '') FROM entries"
                 )
-            cols = {
-                row[1]
-                for row in db.execute("PRAGMA table_info(entries)").fetchall()
-            }
-            for col in ("source_host", "source_os", "source_os_version"):
-                if col not in cols:
-                    db.execute(f"ALTER TABLE entries ADD COLUMN {col} TEXT")
+            _ensure_provenance_columns(db)
             db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             count = db.execute("SELECT COUNT(*) FROM vec_entries").fetchone()[0]
             if count != len(rows):

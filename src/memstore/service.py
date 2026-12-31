@@ -213,23 +213,30 @@ def build_mcp(server: MCPServer, store: Store) -> None:
         source_host: str | None = None,
         source_os: str | None = None,
         source_os_version: str | None = None,
+        project: str | None = None,
         ctx: Context | None = None,
     ) -> dict:
         """Record a decision, conclusion, or fact in shared memory so other agents and future
-        sessions can recall it. Pass rationale (why) and tags (topics). ALWAYS pass
-        source_agent with your agent name (e.g. "opencode", "pi", "antigravity") and
-        source_session if known. Optional source_host, source_os (e.g. "macos", "linux",
-        "windows"), and source_os_version (e.g. "macOS 15.3", "Ubuntu 24.04") record the
-        originating machine and fall back to X-Memory-* HTTP headers when omitted. If this
-        replaces an earlier memory, pass its id as supersedes_id. Identical claims are
-        deduplicated automatically; close semantic matches are returned under `similar` as
-        non-blocking hints."""
+        sessions can recall it. Pass rationale (why), project (if repo-scoped), and tags
+        (topics). ALWAYS pass source_agent with your agent name (e.g. "opencode", "pi",
+        "antigravity") and source_session if known. Optional project, source_host, source_os
+        (e.g. "macos", "linux", "windows"), and source_os_version (e.g. "macOS 15.3",
+        "Ubuntu 24.04") fall back to X-Memory-* HTTP headers when omitted; project also falls
+        back to a `project:<name>` tag. If this replaces an earlier memory, pass its id as
+        supersedes_id. Identical claims are deduplicated automatically; close semantic matches
+        are returned under `similar` as non-blocking hints."""
+        headers = _ctx_headers(ctx)
         prov = _resolve_provenance(
-            _ctx_headers(ctx),
+            headers,
             source_agent=source_agent,
             source_host=source_host,
             source_os=source_os,
             source_os_version=source_os_version,
+        )
+        resolved_project = (
+            project
+            if project is not None
+            else _header_fallback(headers, "x-memory-project")
         )
         return await _call(
             store.remember,
@@ -239,6 +246,7 @@ def build_mcp(server: MCPServer, store: Store) -> None:
             tags=tags or [],
             supersedes_id=supersedes_id,
             source_session=source_session,
+            project=resolved_project,
             **prov,
         )
 
@@ -249,9 +257,10 @@ def build_mcp(server: MCPServer, store: Store) -> None:
         tags: list[str] | None = None,
         include_superseded: bool = False,
         since: str | None = None,
+        project: str | None = None,
     ) -> dict:
         """Search shared memory (hybrid semantic + keyword). Returns matching entries with
-        claim, rationale, provenance (source_agent, source_host, source_os,
+        claim, rationale, project, provenance (source_agent, source_host, source_os,
         source_os_version, created_at), status and tags. Default returns active entries
         only; pass include_superseded=true to see superseded/rejected history. Call this at
         the start of significant work to recover context from earlier sessions and agents."""
@@ -263,6 +272,7 @@ def build_mcp(server: MCPServer, store: Store) -> None:
                 tags=tags,
                 include_superseded=include_superseded,
                 since=since,
+                project=project,
             )
         }
 
@@ -278,13 +288,15 @@ def build_mcp(server: MCPServer, store: Store) -> None:
         source_host: str | None = None,
         source_os: str | None = None,
         source_os_version: str | None = None,
+        project: str | None = None,
         ctx: Context | None = None,
     ) -> dict:
         """Update an existing memory entry. Changing claim or rationale creates a successor
         entry (the old one becomes 'superseded', chain preserved); status-only edits
         (e.g. status="rejected") update in place. Pass your agent name as source_agent
         (source_agent, source_host, source_os, and source_os_version fall back to
-        X-Memory-* HTTP headers when omitted)."""
+        X-Memory-* HTTP headers when omitted; omitting project always inherits the
+        existing entry's project)."""
         prov = _resolve_provenance(
             _ctx_headers(ctx),
             source_agent=source_agent,
@@ -300,6 +312,7 @@ def build_mcp(server: MCPServer, store: Store) -> None:
             tags=tags,
             status=status,
             source_session=source_session,
+            project=project,
             **prov,
         )
 
@@ -322,11 +335,12 @@ def build_mcp(server: MCPServer, store: Store) -> None:
         source_agent: str | None = None,
         source_host: str | None = None,
         source_os: str | None = None,
+        project: str | None = None,
         status: str = "active",
     ) -> dict:
         """Browse memory entries without a search query (newest first, no embedder
-        call). Filter by kind, tags, since (ISO-8601), source_agent, source_host,
-        source_os, or status ('active', 'superseded', 'rejected', or 'all')."""
+        call). Filter by kind, project, tags, since (ISO-8601), source_agent,
+        source_host, source_os, or status ('active', 'superseded', 'rejected', or 'all')."""
         return {
             "results": await _call(
                 store.list_entries,
@@ -338,6 +352,7 @@ def build_mcp(server: MCPServer, store: Store) -> None:
                 source_agent=source_agent,
                 source_host=source_host,
                 source_os=source_os,
+                project=project,
                 status=status,
             )
         }
@@ -451,6 +466,9 @@ def create_app(
                 source_os=_opt_str(body, "source_os"),
                 source_os_version=_opt_str(body, "source_os_version"),
             )
+            project = _opt_str(body, "project")
+            if project is None:
+                project = _header_fallback(request.headers, "x-memory-project")
             result = await run_in_threadpool(
                 store.remember,
                 claim,
@@ -460,6 +478,7 @@ def create_app(
                 supersedes_id=supersedes_id,
                 source_session=_opt_str(body, "source_session"),
                 source_ref=_opt_str(body, "source_ref"),
+                project=project,
                 **prov,
             )
         except _BadRequest as e:
@@ -490,6 +509,7 @@ def create_app(
                 tags=_opt_tags(body, "tags"),
                 include_superseded=_opt_bool(body, "include_superseded"),
                 since=_opt_str(body, "since"),
+                project=_opt_str(body, "project"),
             )
         except _BadRequest as e:
             return _bad(e.msg)
@@ -522,6 +542,7 @@ def create_app(
                 tags=_opt_tags(body, "tags"),
                 status=_opt_str(body, "status"),
                 source_session=_opt_str(body, "source_session"),
+                project=_opt_str(body, "project"),
                 **prov,
             )
         except _BadRequest as e:
@@ -601,6 +622,7 @@ def create_app(
                 source_agent=_opt_str(body, "source_agent"),
                 source_host=_opt_str(body, "source_host"),
                 source_os=_opt_str(body, "source_os"),
+                project=_opt_str(body, "project"),
                 status=status,
             )
         except _BadRequest as e:
