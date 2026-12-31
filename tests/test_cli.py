@@ -201,7 +201,7 @@ def test_cli_provenance_autodetect_and_overrides(server_url):
     assert f"host: {socket.gethostname()}" in sh1.stdout
     assert "os: " in sh1.stdout
 
-    # Explicit CLI flags override auto-detection.
+    # Explicit CLI flags override auto-detection (use an OS distinct from macOS/Linux/Windows CI runners).
     r2 = mem(
         [
             "remember",
@@ -210,9 +210,9 @@ def test_cli_provenance_autodetect_and_overrides(server_url):
             "--host",
             "custom-box",
             "--os",
-            "linux",
+            "freebsd",
             "--os-version",
-            "Ubuntu 24.04",
+            "FreeBSD 14.2",
         ],
         server_url,
     )
@@ -220,10 +220,10 @@ def test_cli_provenance_autodetect_and_overrides(server_url):
     id2 = re.search(r"#(\d+)", r2.stdout).group(1)
     sh2 = mem(["show", id2], server_url)
     assert "host: custom-box" in sh2.stdout
-    assert "os: linux (Ubuntu 24.04)" in sh2.stdout
+    assert "os: freebsd (FreeBSD 14.2)" in sh2.stdout
 
     # list filters by --host and --os
-    rl = mem(["list", "--host", "custom-box", "--os", "linux"], server_url)
+    rl = mem(["list", "--host", "custom-box", "--os", "freebsd"], server_url)
     assert rl.returncode == 0, rl.stderr
     assert "Explicit system." in rl.stdout and "Auto-detected system." not in rl.stdout
 
@@ -231,4 +231,4 @@ def test_cli_provenance_autodetect_and_overrides(server_url):
     rst = mem(["stats"], server_url)
     assert rst.returncode == 0, rst.stderr
     assert "by host:" in rst.stdout and "custom-box=1" in rst.stdout
-    assert "by os:" in rst.stdout and "linux=1" in rst.stdout
+    assert "by os:" in rst.stdout and "freebsd=1" in rst.stdout
