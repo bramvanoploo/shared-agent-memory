@@ -499,3 +499,100 @@ def test_mcp_provenance_headers_and_overrides(store):
     finally:
         srv.should_exit = True
         thread.join(timeout=5)
+
+
+def test_mcp_authenticated_full_tool_lifecycle(store, monkeypatch):
+    """Streamable-HTTP MCP with MEMORY_API_KEY: auth enforcement + forget + in-place revise + recall filters."""
+    import httpx
+    import uvicorn
+
+    from memstore.service import create_app
+
+    monkeypatch.setenv("MEMORY_API_KEY", "mcp-secret")
+    srv = uvicorn.Server(uvicorn.Config(create_app(store), host="127.0.0.1", port=0, log_level="warning"))
+    thread = threading.Thread(target=srv.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not srv.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert srv.started
+    port = srv.servers[0].sockets[0].getsockname()[1]
+    url = f"http://127.0.0.1:{port}/mcp"
+
+    # Unauthenticated POST /mcp must be rejected with 401.
+    unauth = httpx.post(
+        url,
+        json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+        timeout=5,
+    )
+    assert unauth.status_code == 401
+
+    async def run():
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+
+        auth_headers = {"Authorization": "Bearer mcp-secret"}
+        async with httpx.AsyncClient(headers=auth_headers) as http_client:
+            async with streamable_http_client(url, http_client=http_client) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    r1 = await session.call_tool(
+                        "remember",
+                        {"claim": "MCP alpha lifecycle.", "tags": ["alpha"], "source_agent": "pi"},
+                    )
+                    id1 = json.loads(r1.content[0].text)["id"]
+                    r2 = await session.call_tool(
+                        "remember",
+                        {"claim": "MCP beta lifecycle.", "tags": ["beta"], "source_agent": "pi"},
+                    )
+                    id2 = json.loads(r2.content[0].text)["id"]
+
+                    # In-place revise: tags update + status='rejected'.
+                    rev = json.loads(
+                        (
+                            await session.call_tool(
+                                "revise",
+                                {"id": id1, "status": "rejected", "tags": ["alpha", "archived"]},
+                            )
+                        ).content[0].text
+                    )
+                    assert rev["created"] is False and rev["status"] == "rejected"
+
+                    # Recall filters: default active only, include_superseded, tags, since.
+                    active = json.loads(
+                        (await session.call_tool("recall", {"query": "lifecycle"})).content[0].text
+                    )["results"]
+                    assert [h["id"] for h in active] == [id2]
+
+                    with_old = json.loads(
+                        (
+                            await session.call_tool(
+                                "recall",
+                                {"query": "lifecycle", "include_superseded": True, "tags": ["archived"]},
+                            )
+                        ).content[0].text
+                    )["results"]
+                    assert [h["id"] for h in with_old] == [id1]
+
+                    future = json.loads(
+                        (
+                            await session.call_tool(
+                                "recall", {"query": "lifecycle", "since": "2099-01-01"}
+                            )
+                        ).content[0].text
+                    )["results"]
+                    assert future == []
+
+                    # Forget removes the entry permanently.
+                    fg = json.loads(
+                        (await session.call_tool("forget", {"id": id2})).content[0].text
+                    )
+                    assert fg == {"forgotten": True}
+                    miss = await session.call_tool("get", {"id": id2})
+                    assert miss.is_error
+
+    try:
+        asyncio.run(run())
+    finally:
+        srv.should_exit = True
+        thread.join(timeout=5)

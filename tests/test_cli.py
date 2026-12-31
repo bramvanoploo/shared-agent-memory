@@ -232,3 +232,53 @@ def test_cli_provenance_autodetect_and_overrides(server_url):
     assert rst.returncode == 0, rst.stderr
     assert "by host:" in rst.stdout and "custom-box=1" in rst.stdout
     assert "by os:" in rst.stdout and "freebsd=1" in rst.stdout
+
+
+def test_cli_os_detection_cross_platform(monkeypatch, tmp_path):
+    """Unit-test bin/mem's OS and OS-version detection across macOS, Linux, and Windows."""
+    import importlib.machinery
+    import importlib.util
+
+    loader = importlib.machinery.SourceFileLoader("mem_cli", CLI)
+    spec = importlib.util.spec_from_loader("mem_cli", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+
+    # macOS
+    monkeypatch.setattr(mod.platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(mod.platform, "mac_ver", lambda: ("15.3.1", ("", "", ""), "arm64"))
+    assert mod._detect_os() == "macos"
+    assert mod._detect_os_version() == "macOS 15.3.1"
+
+    # Linux with PRETTY_NAME in /etc/os-release
+    monkeypatch.setattr(mod.platform, "system", lambda: "Linux")
+    os_rel = tmp_path / "os-release"
+    os_rel.write_text('NAME="Ubuntu"\nVERSION_ID="24.04"\nPRETTY_NAME="Ubuntu 24.04.1 LTS"\n')
+    real_open = open
+    monkeypatch.setattr(
+        "builtins.open",
+        lambda path, *a, **kw: real_open(os_rel if path == "/etc/os-release" else path, *a, **kw),
+    )
+    assert mod._detect_os() == "linux"
+    assert mod._detect_os_version() == "Ubuntu 24.04.1 LTS"
+
+    # Linux with NAME + VERSION_ID (no PRETTY_NAME)
+    os_rel.write_text('NAME="Alpine Linux"\nVERSION_ID="3.21"\n')
+    assert mod._detect_os_version() == "Alpine Linux 3.21"
+
+    # Linux fallback when /etc/os-release is unreadable
+    def fail_open(path, *a, **kw):
+        if path == "/etc/os-release":
+            raise OSError("not found")
+        return real_open(path, *a, **kw)
+
+    monkeypatch.setattr("builtins.open", fail_open)
+    monkeypatch.setattr(mod.platform, "release", lambda: "6.8.0-generic")
+    assert mod._detect_os_version() == "Linux 6.8.0-generic"
+
+    # Windows
+    monkeypatch.setattr(mod.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(mod.platform, "release", lambda: "11")
+    monkeypatch.setattr(mod.platform, "version", lambda: "10.0.26100")
+    assert mod._detect_os() == "windows"
+    assert mod._detect_os_version() == "Windows 11 (10.0.26100)"
