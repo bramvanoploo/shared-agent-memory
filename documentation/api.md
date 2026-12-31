@@ -8,7 +8,7 @@ Point any MCP client at the streamable-HTTP endpoint. Example for OpenCode
 ```json
 {
   "mcp": {
-    "memory": {
+    "shared-agent-memory": {
       "type": "remote",
       "url": "http://YOUR_SERVER:8787/mcp"
     }
@@ -51,14 +51,14 @@ fires when the agent thinks to load it).
 Paste this prompt once into each agent so it updates its own instructions:
 
 ```text
-Configure yourself to use the `memory` MCP server automatically in future sessions.
+Configure yourself to use the `shared-agent-memory` MCP server automatically in future sessions.
 
 1. Locate your own **user-level global** instructions file that is always loaded across all projects (not a repo-local file, unless you genuinely have no global instructions file). Check your existing config/docs if needed. If you cannot verify which file is always loaded, or if you would need to create a new file, ask me to confirm the exact path before writing.
 2. Check whether that file already contains a `<!-- shared-agent-memory -->` block or an older shared-memory rule. If it does, update it in place; otherwise append it. Do not modify or remove any other instructions.
 3. Replace `<your-harness-name>` below with your actual harness name (for example `opencode`, `pi`, `claude-code`, or `antigravity`).
 
 <!-- shared-agent-memory -->
-## Shared memory (MCP server `memory`)
+## Shared memory (MCP server `shared-agent-memory`)
 Tools: `remember`, `recall`, `revise`, `forget`, `get`, `list`.
 - Before significant work or non-trivial choices: `recall` relevant context.
 - Record durable decisions, preferences, root causes, environment quirks, and corrections with `remember` — skip session logs, transient debug steps, or facts already obvious in code or git history.

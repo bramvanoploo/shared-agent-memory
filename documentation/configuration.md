@@ -71,7 +71,7 @@ MEMORY_API_KEY=<key> bin/mem recall "anything"
 MCP clients send the same header — in OpenCode (`opencode.json`):
 
 ```json
-"memory": {
+"shared-agent-memory": {
   "type": "remote",
   "url": "http://YOUR_SERVER:8787/mcp",
   "headers": { "Authorization": "Bearer {env:MEMORY_API_KEY}" }
