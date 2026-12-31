@@ -126,3 +126,58 @@ def test_reembed_rejects_non_finite_or_bool_vector_and_leaves_db_intact(
         assert [h["claim"] for h in s2.recall("Keep me.")] == ["Keep me."]
     finally:
         s2.close()
+
+
+def test_reembed_migrates_legacy_v1_schema(tmp_path):
+    import sqlite3
+
+    import sqlite_vec
+
+    db_path = tmp_path / "legacy_v1.db"
+    db = sqlite3.connect(str(db_path))
+    db.enable_load_extension(True)
+    sqlite_vec.load(db)
+    db.execute(
+        "CREATE TABLE entries (id INTEGER PRIMARY KEY, kind TEXT NOT NULL,"
+        " claim TEXT NOT NULL, rationale TEXT, status TEXT NOT NULL DEFAULT 'active',"
+        " supersedes_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,"
+        " tags TEXT NOT NULL DEFAULT '[]', source_agent TEXT, source_session TEXT,"
+        " source_ref TEXT, content_hash TEXT NOT NULL, created_at TEXT NOT NULL,"
+        " updated_at TEXT NOT NULL)"
+    )
+    db.execute("CREATE VIRTUAL TABLE fts_entries USING fts5(claim)")
+    db.execute(
+        "CREATE VIRTUAL TABLE vec_entries USING vec0("
+        "entry_id INTEGER PRIMARY KEY, embedding float[4] distance_metric=cosine)"
+    )
+    db.execute(
+        "INSERT INTO entries VALUES (1, 'decision', 'Legacy v1 claim.',"
+        " 'unique_rationale_token', 'active', NULL, '[]', 'pi', NULL, NULL, 'h',"
+        " '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')"
+    )
+    db.execute("INSERT INTO fts_entries(rowid, claim) VALUES (1, 'Legacy v1 claim.')")
+    db.execute(
+        "INSERT INTO vec_entries(entry_id, embedding) VALUES (1, ?)",
+        (json.dumps([0.1] * 4),),
+    )
+    db.execute("PRAGMA user_version = 1")
+    db.commit()
+    db.close()
+
+    res = reembed.reembed_db(
+        db_path,
+        lambda texts: [[0.2] * 6 for _ in texts],
+        backup=False,
+    )
+    assert res["entries"] == 1 and res["dim"] == 6
+
+    s = Store(db_path, lambda t: [0.2] * 6, dim=6)
+    try:
+        assert s.db.execute("PRAGMA user_version").fetchone()[0] == 3
+        hits = s.recall("unique_rationale_token")
+        assert [h["id"] for h in hits] == [1]
+        assert hits[0]["source_host"] is None
+        assert hits[0]["source_os"] is None
+        assert hits[0]["source_os_version"] is None
+    finally:
+        s.close()

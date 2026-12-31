@@ -1042,3 +1042,47 @@ def test_provenance_host_os_roundtrip_mirrors_and_filters(tmp_path):
                 s.revise(e1["id"], **{field: "x" * 257})
     finally:
         s.close()
+
+
+def test_dedup_rationale_fill_rolls_back_on_embed_error(tmp_path):
+    from memstore.store import Store
+
+    should_fail = {"flag": False}
+
+    def embed(text):
+        if should_fail["flag"]:
+            raise RuntimeError("embedder down")
+        return [0.1] * 8
+
+    s = Store(tmp_path / "rollback.db", embed, dim=8)
+    try:
+        a = s.remember("Deploy on homelab.")
+        should_fail["flag"] = True
+        with pytest.raises(RuntimeError, match="embedder down"):
+            s.remember("deploy on homelab.", rationale="reachable over tailnet")
+        # Both entries.rationale and fts_entries must have been rolled back.
+        entry = s.get(a["id"])
+        assert entry["rationale"] is None
+        assert (
+            s.db.execute(
+                'SELECT rowid FROM fts_entries WHERE fts_entries MATCH \'"tailnet"\''
+            ).fetchall()
+            == []
+        )
+    finally:
+        s.close()
+
+
+def test_newer_schema_version_raises(tmp_path):
+    import sqlite3
+
+    from memstore.store import Store
+
+    path = tmp_path / "future.db"
+    db = sqlite3.connect(str(path))
+    db.execute("PRAGMA user_version = 999")
+    db.commit()
+    db.close()
+
+    with pytest.raises(RuntimeError, match="newer than supported"):
+        Store(path, lambda t: [0.1] * 8, dim=8)
