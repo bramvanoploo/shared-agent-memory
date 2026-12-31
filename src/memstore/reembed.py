@@ -117,6 +117,13 @@ def reembed_db(
                     "INSERT INTO fts_entries(rowid, claim, rationale) "
                     "SELECT id, claim, COALESCE(rationale, '') FROM entries"
                 )
+            cols = {
+                row[1]
+                for row in db.execute("PRAGMA table_info(entries)").fetchall()
+            }
+            for col in ("source_host", "source_os", "source_os_version"):
+                if col not in cols:
+                    db.execute(f"ALTER TABLE entries ADD COLUMN {col} TEXT")
             db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
             count = db.execute("SELECT COUNT(*) FROM vec_entries").fetchone()[0]
             if count != len(rows):

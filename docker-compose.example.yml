@@ -68,6 +68,16 @@ services:
       # Optional: require `Authorization: Bearer <key>` on every request
       # except /health. Generate one with: openssl rand -hex 32
       # MEMORY_API_KEY: change-me
+      # Optional: mirror entries to markdown and/or JSON files on every write
+      # (md | json | both). One-way export; SQLite stays the source of truth.
+      # MEMORY_MIRROR_DIR: /data/memory
+      # MEMORY_MIRROR_FORMAT: both
     depends_on:
       memory-embed:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8787/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s

@@ -9,6 +9,8 @@ token, when the service requires one). Exit 0 on success,
 import argparse
 import json
 import os
+import platform
+import socket
 import sys
 import urllib.error
 import urllib.request
@@ -17,12 +19,80 @@ BASE = os.environ.get("MEMORY_URL", "http://127.0.0.1:8787").rstrip("/")
 API_KEY = os.environ.get("MEMORY_API_KEY", "")
 
 
+def _detect_host():
+    try:
+        return socket.gethostname() or None
+    except OSError:
+        return None
+
+
+def _detect_os():
+    name = platform.system().lower()
+    if name == "darwin":
+        return "macos"
+    return name or None
+
+
+def _detect_os_version():
+    name = platform.system().lower()
+    if name == "darwin":
+        ver = platform.mac_ver()[0]
+        return "macOS {}".format(ver) if ver else None
+    if name == "linux":
+        try:
+            fields = {}
+            with open("/etc/os-release", "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if "=" in line and not line.startswith("#"):
+                        k, v = line.split("=", 1)
+                        fields[k] = v.strip().strip('"').strip("'")
+            if fields.get("PRETTY_NAME"):
+                return fields["PRETTY_NAME"]
+            if fields.get("NAME"):
+                ver = fields.get("VERSION_ID", "")
+                return "{} {}".format(fields["NAME"], ver).strip()
+        except OSError:
+            pass
+        rel = platform.release()
+        return "Linux {}".format(rel) if rel else None
+    if name == "windows":
+        rel = platform.release()
+        ver = platform.version()
+        if rel and ver:
+            return "Windows {} ({})".format(rel, ver)
+        if rel:
+            return "Windows {}".format(rel)
+        return None
+    return platform.release() or None
+
+
+def _default_provenance_headers():
+    headers = {}
+    host = _detect_host()
+    if host:
+        headers["X-Memory-Host"] = host
+    os_name = _detect_os()
+    if os_name:
+        headers["X-Memory-OS"] = os_name
+    os_ver = _detect_os_version()
+    if os_ver:
+        headers["X-Memory-OS-Version"] = os_ver
+    return headers
+
+
+def _format_os(source_os, source_os_version):
+    if source_os and source_os_version:
+        return "{} ({})".format(source_os, source_os_version)
+    return source_os or source_os_version
+
+
 def fail(msg):
     print("mem: " + " ".join(str(msg).split()), file=sys.stderr)
     sys.exit(1)
 
 
-def request_bytes(method, path, payload=None):
+def request_bytes(method, path, payload=None, extra_headers=None):
     url = BASE + path
     data = json.dumps(payload).encode() if payload is not None else None
     req = urllib.request.Request(url, data=data, method=method)
@@ -30,6 +100,9 @@ def request_bytes(method, path, payload=None):
         req.add_header("Content-Type", "application/json")
     if API_KEY:
         req.add_header("Authorization", "Bearer " + API_KEY)
+    for k, v in (extra_headers or {}).items():
+        if v:
+            req.add_header(k, v)
     try:
         with urllib.request.urlopen(req, timeout=15) as resp:
             return resp.read()
@@ -43,13 +116,13 @@ def request_bytes(method, path, payload=None):
         fail("cannot reach {}: {}".format(BASE, getattr(e, "reason", e)))
 
 
-def request(method, path, payload=None):
-    return request_bytes(method, path, payload).decode()
+def request(method, path, payload=None, extra_headers=None):
+    return request_bytes(method, path, payload, extra_headers=extra_headers).decode()
 
 
-def post(path, payload):
+def post(path, payload, extra_headers=None):
     try:
-        return json.loads(request("POST", path, payload))
+        return json.loads(request("POST", path, payload, extra_headers=extra_headers))
     except json.JSONDecodeError:
         fail("unexpected non-JSON response from " + path)
 
@@ -71,6 +144,9 @@ def main():
     sp.add_argument("--tags")
     sp.add_argument("--agent")
     sp.add_argument("--session")
+    sp.add_argument("--host")
+    sp.add_argument("--os", dest="source_os")
+    sp.add_argument("--os-version")
     sp.add_argument("--supersedes", type=int)
 
     sp = sub.add_parser("recall", help="search memory")
@@ -88,6 +164,9 @@ def main():
     sp.add_argument("--tags")
     sp.add_argument("--agent")
     sp.add_argument("--session")
+    sp.add_argument("--host")
+    sp.add_argument("--os", dest="source_os")
+    sp.add_argument("--os-version")
 
     sp = sub.add_parser("forget", help="permanently delete an entry")
     sp.add_argument("id", type=int)
@@ -106,6 +185,8 @@ def main():
     sp.add_argument("--tags")
     sp.add_argument("--since")
     sp.add_argument("--agent")
+    sp.add_argument("--host")
+    sp.add_argument("--os", dest="source_os")
     sp.add_argument("--status", default="active")
 
     sub.add_parser("stats", help="show counts by status, kind, agent, and top tags")
@@ -126,7 +207,11 @@ def main():
                 "supersedes_id": args.supersedes,
                 "source_agent": args.agent,
                 "source_session": args.session,
+                "source_host": args.host,
+                "source_os": args.source_os,
+                "source_os_version": args.os_version,
             },
+            extra_headers=_default_provenance_headers(),
         )
         dup = " (deduplicated)" if r["deduplicated"] else ""
         print("remembered #{} ({}){}".format(r["id"], r["status"], dup))
@@ -160,7 +245,11 @@ def main():
                 "tags": tags(args.tags),
                 "source_agent": args.agent,
                 "source_session": args.session,
+                "source_host": args.host,
+                "source_os": args.source_os,
+                "source_os_version": args.os_version,
             },
+            extra_headers=_default_provenance_headers(),
         )
         kind = "successor created" if r["created"] else "updated in place"
         print("revised #{} ({})".format(r["id"], kind))
@@ -197,6 +286,11 @@ def main():
             print("  tags: {}".format(", ".join(e["tags"])))
         if e.get("supersedes_id") is not None:
             print("  supersedes: #{}".format(e["supersedes_id"]))
+        if e.get("source_host"):
+            print("  host: {}".format(e["source_host"]))
+        os_label = _format_os(e.get("source_os"), e.get("source_os_version"))
+        if os_label:
+            print("  os: {}".format(os_label))
         if args.chain and e.get("chain"):
             print("  chain:")
             for c in e["chain"]:
@@ -216,6 +310,8 @@ def main():
                 "tags": tags(args.tags),
                 "since": args.since,
                 "source_agent": args.agent,
+                "source_host": args.host,
+                "source_os": args.source_os,
                 "status": args.status,
             },
         )
@@ -237,6 +333,10 @@ def main():
             print("by kind: " + ", ".join("{}={}".format(k, v) for k, v in s["by_kind"].items()))
         if s["by_agent"]:
             print("by agent: " + ", ".join("{}={}".format(k, v) for k, v in s["by_agent"].items()))
+        if s.get("by_host"):
+            print("by host: " + ", ".join("{}={}".format(k, v) for k, v in s["by_host"].items()))
+        if s.get("by_os"):
+            print("by os: " + ", ".join("{}={}".format(k, v) for k, v in s["by_os"].items()))
         if s["top_tags"]:
             print("top tags: " + ", ".join("{} ({})".format(t["tag"], t["count"]) for t in s["top_tags"]))
     elif args.cmd == "backup":

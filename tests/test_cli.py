@@ -187,3 +187,48 @@ def test_cli_show_list_stats_backup(server_url, tmp_path):
         assert con.execute("SELECT COUNT(*) FROM entries").fetchone()[0] == 2
     finally:
         con.close()
+
+
+def test_cli_provenance_autodetect_and_overrides(server_url):
+    import socket
+
+    # Auto-detected host & OS via X-Memory-* headers.
+    r1 = mem(["remember", "--claim", "Auto-detected system."], server_url)
+    assert r1.returncode == 0, r1.stderr
+    id1 = re.search(r"#(\d+)", r1.stdout).group(1)
+    sh1 = mem(["show", id1], server_url)
+    assert sh1.returncode == 0, sh1.stderr
+    assert f"host: {socket.gethostname()}" in sh1.stdout
+    assert "os: " in sh1.stdout
+
+    # Explicit CLI flags override auto-detection.
+    r2 = mem(
+        [
+            "remember",
+            "--claim",
+            "Explicit system.",
+            "--host",
+            "custom-box",
+            "--os",
+            "linux",
+            "--os-version",
+            "Ubuntu 24.04",
+        ],
+        server_url,
+    )
+    assert r2.returncode == 0, r2.stderr
+    id2 = re.search(r"#(\d+)", r2.stdout).group(1)
+    sh2 = mem(["show", id2], server_url)
+    assert "host: custom-box" in sh2.stdout
+    assert "os: linux (Ubuntu 24.04)" in sh2.stdout
+
+    # list filters by --host and --os
+    rl = mem(["list", "--host", "custom-box", "--os", "linux"], server_url)
+    assert rl.returncode == 0, rl.stderr
+    assert "Explicit system." in rl.stdout and "Auto-detected system." not in rl.stdout
+
+    # stats prints by host / by os
+    rst = mem(["stats"], server_url)
+    assert rst.returncode == 0, rst.stderr
+    assert "by host:" in rst.stdout and "custom-box=1" in rst.stdout
+    assert "by os:" in rst.stdout and "linux=1" in rst.stdout

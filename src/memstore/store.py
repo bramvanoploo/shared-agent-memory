@@ -16,7 +16,7 @@ from pathlib import Path
 from datetime import datetime, timezone
 
 RRF_K = 60
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MAX_CLAIM_CHARS = 20000
 MAX_RATIONALE_CHARS = 20000
 MAX_QUERY_CHARS = 2000
@@ -29,7 +29,9 @@ SIMILAR_LIMIT = 3
 
 _ENTRY_COLS = (
     "id, kind, claim, rationale, status, supersedes_id, tags,"
-    " source_agent, source_session, source_ref, created_at, updated_at"
+    " source_agent, source_session, source_ref,"
+    " source_host, source_os, source_os_version,"
+    " created_at, updated_at"
 )
 
 
@@ -49,8 +51,11 @@ def _row_to_entry(row, *, score: float | None = None) -> dict:
         "source_agent": row[7],
         "source_session": row[8],
         "source_ref": row[9],
-        "created_at": row[10],
-        "updated_at": row[11],
+        "source_host": row[10],
+        "source_os": row[11],
+        "source_os_version": row[12],
+        "created_at": row[13],
+        "updated_at": row[14],
     }
     if score is not None:
         entry["score"] = score
@@ -104,6 +109,12 @@ def _normalize_since(since) -> str:
     return dt.astimezone(timezone.utc).isoformat()
 
 
+def _format_os(source_os: str | None, source_os_version: str | None) -> str | None:
+    if source_os and source_os_version:
+        return f"{source_os} ({source_os_version})"
+    return source_os or source_os_version
+
+
 def _entry_json(row) -> dict:
     """One mirror entry as JSON for a single entries-table row."""
     (
@@ -116,6 +127,9 @@ def _entry_json(row) -> dict:
         tags_json,
         source_agent,
         source_session,
+        source_host,
+        source_os,
+        source_os_version,
         created_at,
     ) = row
     return {
@@ -128,6 +142,9 @@ def _entry_json(row) -> dict:
         "tags": json.loads(tags_json),
         "source_agent": source_agent,
         "source_session": source_session,
+        "source_host": source_host,
+        "source_os": source_os,
+        "source_os_version": source_os_version,
         "created_at": created_at,
     }
 
@@ -149,6 +166,9 @@ def _entry_md(row) -> str:
         tags_json,
         source_agent,
         _source_session,
+        source_host,
+        source_os,
+        source_os_version,
         created_at,
     ) = row
     lines = [f"#{entry_id} {kind} — {status}", "", claim, ""]
@@ -161,6 +181,11 @@ def _entry_md(row) -> str:
         lines.append(f"supersedes: #{supersedes_id}")
     lines.append(f"created: {created_at[:10]}")
     lines.append(f"source: {source_agent or 'unknown'}")
+    if source_host:
+        lines.append(f"host: {source_host}")
+    os_label = _format_os(source_os, source_os_version)
+    if os_label:
+        lines.append(f"os: {os_label}")
     return "\n".join(lines) + "\n"
 
 
@@ -207,7 +232,8 @@ class Store:
         with self._lock:
             rows = self.db.execute(
                 "SELECT id, kind, claim, rationale, status, supersedes_id, tags,"
-                " source_agent, source_session, created_at FROM entries ORDER BY id"
+                " source_agent, source_session, source_host, source_os,"
+                " source_os_version, created_at FROM entries ORDER BY id"
             ).fetchall()
             for fmt in ("md", "json"):
                 if fmt in active:
@@ -273,6 +299,9 @@ class Store:
                     source_agent TEXT,
                     source_session TEXT,
                     source_ref TEXT,
+                    source_host TEXT,
+                    source_os TEXT,
+                    source_os_version TEXT,
                     content_hash TEXT NOT NULL,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
@@ -281,10 +310,20 @@ class Store:
             self.db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_entries_content_hash ON entries(content_hash)"
             )
+            self._ensure_provenance_columns()
             self._ensure_fts_table()
             self._ensure_vec_table()
             if version < SCHEMA_VERSION:
                 self.db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+    def _ensure_provenance_columns(self):
+        cols = {
+            row[1]
+            for row in self.db.execute("PRAGMA table_info(entries)").fetchall()
+        }
+        for col in ("source_host", "source_os", "source_os_version"):
+            if col not in cols:
+                self.db.execute(f"ALTER TABLE entries ADD COLUMN {col} TEXT")
 
     def _ensure_fts_table(self):
         row = self.db.execute(
@@ -372,6 +411,9 @@ class Store:
         source_agent=None,
         source_session=None,
         source_ref=None,
+        source_host=None,
+        source_os=None,
+        source_os_version=None,
     ) -> dict:
         _validate_text(claim, "claim", MAX_CLAIM_CHARS, required=True)
         _validate_text(rationale, "rationale", MAX_RATIONALE_CHARS)
@@ -379,6 +421,9 @@ class Store:
         _validate_text(source_agent, "source_agent", MAX_META_CHARS)
         _validate_text(source_session, "source_session", MAX_META_CHARS)
         _validate_text(source_ref, "source_ref", MAX_META_CHARS)
+        _validate_text(source_host, "source_host", MAX_META_CHARS)
+        _validate_text(source_os, "source_os", MAX_META_CHARS)
+        _validate_text(source_os_version, "source_os_version", MAX_META_CHARS)
         if supersedes_id is not None and (not isinstance(supersedes_id, int) or isinstance(supersedes_id, bool)):
             raise ValueError("supersedes_id must be an integer")
         content_hash = hashlib.sha256(normalize_claim(claim).encode()).hexdigest()
@@ -416,6 +461,9 @@ class Store:
                         source_agent,
                         source_session,
                         source_ref,
+                        source_host,
+                        source_os,
+                        source_os_version,
                         content_hash,
                         vec,
                     )
@@ -552,14 +600,19 @@ class Store:
         source_agent,
         source_session,
         source_ref,
+        source_host,
+        source_os,
+        source_os_version,
         content_hash,
         vec,
     ) -> dict:
         now = _now()
         cur = self.db.execute(
             "INSERT INTO entries(kind, claim, rationale, status, supersedes_id,"
-            " tags, source_agent, source_session, source_ref, content_hash,"
-            " created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            " tags, source_agent, source_session, source_ref,"
+            " source_host, source_os, source_os_version,"
+            " content_hash, created_at, updated_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 kind,
                 claim,
@@ -570,6 +623,9 @@ class Store:
                 source_agent,
                 source_session,
                 source_ref,
+                source_host,
+                source_os,
+                source_os_version,
                 content_hash,
                 now,
                 now,
@@ -608,6 +664,9 @@ class Store:
         status=None,
         source_agent=None,
         source_session=None,
+        source_host=None,
+        source_os=None,
+        source_os_version=None,
     ) -> dict:
         if status is not None:
             if status not in ("active", "superseded", "rejected"):
@@ -622,6 +681,9 @@ class Store:
         _validate_text(rationale, "rationale", MAX_RATIONALE_CHARS)
         _validate_text(source_agent, "source_agent", MAX_META_CHARS)
         _validate_text(source_session, "source_session", MAX_META_CHARS)
+        _validate_text(source_host, "source_host", MAX_META_CHARS)
+        _validate_text(source_os, "source_os", MAX_META_CHARS)
+        _validate_text(source_os_version, "source_os_version", MAX_META_CHARS)
         new_tags = _normalize_tags(tags) if tags is not None else None
         result = None
         with self._lock:
@@ -716,6 +778,9 @@ class Store:
                     source_agent,
                     source_session,
                     None,
+                    source_host,
+                    source_os,
+                    source_os_version,
                     content_hash,
                     vec,
                 )
@@ -891,6 +956,8 @@ class Store:
         tags=None,
         since=None,
         source_agent: str | None = None,
+        source_host: str | None = None,
+        source_os: str | None = None,
         status: str | None = "active",
     ) -> list[dict]:
         if not isinstance(limit, int) or isinstance(limit, bool):
@@ -901,6 +968,12 @@ class Store:
         _validate_text(kind, "kind", MAX_KIND_CHARS, required=kind is not None)
         _validate_text(
             source_agent, "source_agent", MAX_META_CHARS, required=source_agent is not None
+        )
+        _validate_text(
+            source_host, "source_host", MAX_META_CHARS, required=source_host is not None
+        )
+        _validate_text(
+            source_os, "source_os", MAX_META_CHARS, required=source_os is not None
         )
         normalized_tags = _normalize_tags(tags) if tags is not None else None
         if since is not None:
@@ -920,6 +993,12 @@ class Store:
         if source_agent is not None:
             clauses.append("source_agent = ?")
             params.append(source_agent)
+        if source_host is not None:
+            clauses.append("source_host = ?")
+            params.append(source_host)
+        if source_os is not None:
+            clauses.append("source_os = ?")
+            params.append(source_os)
         if since is not None:
             clauses.append("created_at >= ?")
             params.append(since)
@@ -957,6 +1036,18 @@ class Store:
                     "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
                 ).fetchall()
             )
+            by_host = dict(
+                self.db.execute(
+                    "SELECT COALESCE(source_host, 'unknown'), COUNT(*) "
+                    "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
+                ).fetchall()
+            )
+            by_os = dict(
+                self.db.execute(
+                    "SELECT COALESCE(source_os, 'unknown'), COUNT(*) "
+                    "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
+                ).fetchall()
+            )
             tag_rows = self.db.execute(
                 "SELECT j.value, COUNT(*) AS cnt FROM entries e, json_each(e.tags) j "
                 "WHERE e.status = 'active' GROUP BY j.value ORDER BY cnt DESC, j.value ASC LIMIT 20"
@@ -966,6 +1057,8 @@ class Store:
                 "by_status": by_status,
                 "by_kind": by_kind,
                 "by_agent": by_agent,
+                "by_host": by_host,
+                "by_os": by_os,
                 "top_tags": [{"tag": t, "count": c} for t, c in tag_rows],
             }
 
@@ -983,7 +1076,8 @@ class Store:
         with self._lock:
             rows = self.db.execute(
                 "SELECT id, kind, claim, rationale, status, supersedes_id, tags,"
-                " source_agent, created_at FROM entries ORDER BY id"
+                " source_agent, source_host, source_os, source_os_version,"
+                " created_at FROM entries ORDER BY id"
             ).fetchall()
             lines = ["# Memory export", ""]
             by_kind: dict[str, list] = {}
@@ -1001,6 +1095,9 @@ class Store:
                     supersedes_id,
                     tags_json,
                     source_agent,
+                    source_host,
+                    source_os,
+                    source_os_version,
                     created_at,
                 ) in by_kind[kind]:
                     chain = f" — supersedes #{supersedes_id}" if supersedes_id else ""
@@ -1013,6 +1110,11 @@ class Store:
                     tags = json.loads(tags_json)
                     if tags:
                         lines.append(f"  - tags: {', '.join(tags)}")
+                    if source_host:
+                        lines.append(f"  - host: {source_host}")
+                    os_label = _format_os(source_os, source_os_version)
+                    if os_label:
+                        lines.append(f"  - os: {os_label}")
                 lines.append("")
             return "\n".join(lines)
 

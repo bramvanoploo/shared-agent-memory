@@ -366,3 +366,136 @@ def test_rest_get_list_stats_backup(app, tmp_path):
         assert con.execute("SELECT COUNT(*) FROM entries").fetchone()[0] == 2
     finally:
         con.close()
+
+
+def test_rest_provenance_headers_and_overrides(app):
+    c = TestClient(app, base_url="http://localhost")
+    hdrs = {
+        "X-Memory-Agent": "opencode",
+        "X-Memory-Host": "brams-mbp",
+        "X-Memory-OS": "macos",
+        "X-Memory-OS-Version": "macOS 15.3",
+    }
+    # Headers act as fallback when JSON omits provenance fields.
+    r1 = c.post("/api/remember", json={"claim": "From headers."}, headers=hdrs)
+    assert r1.status_code == 200
+    e1 = c.get(f"/api/entry/{r1.json()['id']}").json()
+    assert e1["source_agent"] == "opencode"
+    assert e1["source_host"] == "brams-mbp"
+    assert e1["source_os"] == "macos"
+    assert e1["source_os_version"] == "macOS 15.3"
+
+    # Explicit JSON fields win over headers; omitted ones still fall back.
+    r2 = c.post(
+        "/api/remember",
+        json={"claim": "Partial override.", "source_host": "nas", "source_os": "linux"},
+        headers=hdrs,
+    )
+    assert r2.status_code == 200
+    e2 = c.get(f"/api/entry/{r2.json()['id']}").json()
+    assert e2["source_agent"] == "opencode"
+    assert e2["source_host"] == "nas"
+    assert e2["source_os"] == "linux"
+    assert e2["source_os_version"] == "macOS 15.3"
+
+    # Revise also honors header fallback.
+    r3 = c.post(
+        "/api/revise",
+        json={"id": r2.json()["id"], "claim": "Revised with headers."},
+        headers={
+            "X-Memory-Agent": "pi",
+            "X-Memory-Host": "desktop",
+            "X-Memory-OS": "linux",
+            "X-Memory-OS-Version": "Ubuntu 24.04",
+        },
+    )
+    assert r3.status_code == 200
+    e3 = c.get(f"/api/entry/{r3.json()['id']}").json()
+    assert e3["source_agent"] == "pi"
+    assert e3["source_host"] == "desktop"
+    assert e3["source_os"] == "linux"
+    assert e3["source_os_version"] == "Ubuntu 24.04"
+
+    # List filters + stats
+    by_host = c.post("/api/list", json={"source_host": "brams-mbp"}).json()["results"]
+    assert [e["id"] for e in by_host] == [e1["id"]]
+    by_os = c.post("/api/list", json={"source_os": "linux"}).json()["results"]
+    assert [e["id"] for e in by_os] == [e3["id"]]
+    st = c.get("/api/stats").json()
+    assert st["by_host"] == {"brams-mbp": 1, "desktop": 1, "nas": 1}
+    assert st["by_os"] == {"linux": 2, "macos": 1}
+
+
+def test_mcp_provenance_headers_and_overrides(store):
+    import httpx
+    import uvicorn
+
+    from memstore.service import create_app
+
+    srv = uvicorn.Server(uvicorn.Config(create_app(store), host="127.0.0.1", port=0, log_level="warning"))
+    thread = threading.Thread(target=srv.run, daemon=True)
+    thread.start()
+    deadline = time.monotonic() + 10
+    while not srv.started and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert srv.started
+    port = srv.servers[0].sockets[0].getsockname()[1]
+    url = f"http://127.0.0.1:{port}/mcp"
+
+    async def run():
+        from mcp import ClientSession
+        from mcp.client.streamable_http import streamable_http_client
+
+        headers = {
+            "X-Memory-Agent": "antigravity",
+            "X-Memory-Host": "brams-mbp",
+            "X-Memory-OS": "macos",
+            "X-Memory-OS-Version": "macOS 15.3",
+        }
+        async with httpx.AsyncClient(headers=headers) as http_client:
+            async with streamable_http_client(url, http_client=http_client) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    r1 = await session.call_tool("remember", {"claim": "MCP header provenance."})
+                    assert not r1.is_error
+                    id1 = json.loads(r1.content[0].text)["id"]
+                    e1 = json.loads((await session.call_tool("get", {"id": id1})).content[0].text)
+                    assert e1["source_agent"] == "antigravity"
+                    assert e1["source_host"] == "brams-mbp"
+                    assert e1["source_os"] == "macos"
+                    assert e1["source_os_version"] == "macOS 15.3"
+
+                    # Explicit arg overrides header; omitted args still fall back.
+                    r2 = await session.call_tool(
+                        "remember",
+                        {"claim": "MCP explicit override.", "source_host": "nas", "source_os": "linux"},
+                    )
+                    assert not r2.is_error
+                    id2 = json.loads(r2.content[0].text)["id"]
+                    e2 = json.loads((await session.call_tool("get", {"id": id2})).content[0].text)
+                    assert e2["source_agent"] == "antigravity"
+                    assert e2["source_host"] == "nas"
+                    assert e2["source_os"] == "linux"
+                    assert e2["source_os_version"] == "macOS 15.3"
+
+                    # Revise falls back to headers too.
+                    r3 = await session.call_tool(
+                        "revise", {"id": id2, "claim": "MCP revised with headers."}
+                    )
+                    assert not r3.is_error
+                    id3 = json.loads(r3.content[0].text)["id"]
+                    e3 = json.loads((await session.call_tool("get", {"id": id3})).content[0].text)
+                    assert e3["source_host"] == "brams-mbp"
+                    assert e3["source_os"] == "macos"
+
+                    # List filters by host/os over MCP.
+                    lst = json.loads(
+                        (await session.call_tool("list", {"source_host": "brams-mbp"})).content[0].text
+                    )["results"]
+                    assert {e["id"] for e in lst} == {id1, id3}
+
+    try:
+        asyncio.run(run())
+    finally:
+        srv.should_exit = True
+        thread.join(timeout=5)

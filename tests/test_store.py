@@ -744,9 +744,22 @@ def test_legacy_fts_migrates_to_include_rationale(tmp_path):
 
     s = Store(path, lambda t: [0.1] * 8, dim=8)
     try:
-        assert s.db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert s.db.execute("PRAGMA user_version").fetchone()[0] == 3
         hits = s.recall("specialword")
         assert [h["id"] for h in hits] == [1]
+        assert hits[0]["source_host"] is None
+        assert hits[0]["source_os"] is None
+        assert hits[0]["source_os_version"] is None
+        r2 = s.remember(
+            "Post-migration entry.",
+            source_host="nas",
+            source_os="linux",
+            source_os_version="Debian 12",
+        )
+        got = s.get(r2["id"])
+        assert got["source_host"] == "nas"
+        assert got["source_os"] == "linux"
+        assert got["source_os_version"] == "Debian 12"
     finally:
         s.close()
 
@@ -942,6 +955,90 @@ def test_list_entries_rejects_empty_kind_and_source_agent(store):
         {"kind": "   "},
         {"source_agent": ""},
         {"source_agent": "   "},
+        {"source_host": ""},
+        {"source_host": "   "},
+        {"source_os": ""},
+        {"source_os": "   "},
     ):
         with pytest.raises(ValueError):
             store.list_entries(**kwargs)
+
+
+def test_provenance_host_os_roundtrip_mirrors_and_filters(tmp_path):
+    import json
+
+    from memstore.store import Store
+
+    mir = tmp_path / "mir"
+    s = Store(
+        tmp_path / "prov.db",
+        lambda t: [0.1] * 8,
+        dim=8,
+        mirror_dir=mir,
+        mirror_format="both",
+    )
+    try:
+        e1 = s.remember(
+            "Mac quirk.",
+            source_agent="antigravity",
+            source_host="brams-mbp",
+            source_os="macos",
+            source_os_version="macOS 15.3",
+        )
+        e2 = s.remember(
+            "NAS quirk.",
+            source_agent="opencode",
+            source_host="nas",
+            source_os="linux",
+            source_os_version="Ubuntu 24.04",
+        )
+        e3 = s.revise(
+            e2["id"],
+            claim="NAS quirk updated.",
+            source_agent="pi",
+            source_host="workstation",
+            source_os="linux",
+            source_os_version="Arch Linux",
+        )
+
+        got1 = s.get(e1["id"])
+        assert got1["source_host"] == "brams-mbp"
+        assert got1["source_os"] == "macos"
+        assert got1["source_os_version"] == "macOS 15.3"
+
+        got3 = s.get(e3["id"])
+        assert got3["source_host"] == "workstation"
+        assert got3["source_os"] == "linux"
+        assert got3["source_os_version"] == "Arch Linux"
+
+        # list filters
+        assert [e["id"] for e in s.list_entries(source_host="brams-mbp")] == [e1["id"]]
+        assert [e["id"] for e in s.list_entries(source_os="linux")] == [e3["id"]]
+        assert len(s.list_entries(source_os="linux", status="all")) == 2
+
+        # stats
+        st = s.stats()
+        assert st["by_host"] == {"brams-mbp": 1, "nas": 1, "workstation": 1}
+        assert st["by_os"] == {"linux": 2, "macos": 1}
+
+        # mirrors + export
+        md_text = (mir / "memory-md" / "decision" / "mac-quirk.md").read_text()
+        assert "host: brams-mbp" in md_text
+        assert "os: macos (macOS 15.3)" in md_text
+        js_data = json.loads((mir / "memory-json" / "decision" / "mac-quirk.json").read_text())
+        assert js_data[0]["source_host"] == "brams-mbp"
+        assert js_data[0]["source_os"] == "macos"
+        assert js_data[0]["source_os_version"] == "macOS 15.3"
+
+        exp = s.export_markdown_text()
+        assert "  - host: brams-mbp" in exp
+        assert "  - os: macos (macOS 15.3)" in exp
+
+        # validation caps
+        for field in ("source_host", "source_os", "source_os_version"):
+            with pytest.raises(ValueError):
+                s.remember("Too long.", **{field: "x" * 257})
+            with pytest.raises(ValueError):
+                s.revise(e1["id"], **{field: "x" * 257})
+    finally:
+        s.close()

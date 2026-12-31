@@ -14,6 +14,7 @@ import tomllib
 
 import uvicorn
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.transport_security import (
     TransportSecurityMiddleware,
@@ -146,6 +147,57 @@ async def _call(fn, /, *args, **kwargs):
         raise ToolError(str(e)) from None
 
 
+def _ctx_headers(ctx: Context | None):
+    if ctx is None:
+        return None
+    try:
+        return ctx.headers
+    except ValueError:
+        return None
+
+
+def _header_fallback(headers, name: str) -> str | None:
+    if not headers:
+        return None
+    val = headers.get(name)
+    if val is None:
+        return None
+    val = val.strip()
+    return val or None
+
+
+def _resolve_provenance(
+    headers,
+    *,
+    source_agent: str | None = None,
+    source_host: str | None = None,
+    source_os: str | None = None,
+    source_os_version: str | None = None,
+) -> dict[str, str | None]:
+    return {
+        "source_agent": (
+            source_agent
+            if source_agent is not None
+            else _header_fallback(headers, "x-memory-agent")
+        ),
+        "source_host": (
+            source_host
+            if source_host is not None
+            else _header_fallback(headers, "x-memory-host")
+        ),
+        "source_os": (
+            source_os
+            if source_os is not None
+            else _header_fallback(headers, "x-memory-os")
+        ),
+        "source_os_version": (
+            source_os_version
+            if source_os_version is not None
+            else _header_fallback(headers, "x-memory-os-version")
+        ),
+    }
+
+
 def build_mcp(server: MCPServer, store: Store) -> None:
     """Register the six memory tools on an MCP server."""
 
@@ -158,13 +210,27 @@ def build_mcp(server: MCPServer, store: Store) -> None:
         supersedes_id: int | None = None,
         source_agent: str | None = None,
         source_session: str | None = None,
+        source_host: str | None = None,
+        source_os: str | None = None,
+        source_os_version: str | None = None,
+        ctx: Context | None = None,
     ) -> dict:
         """Record a decision, conclusion, or fact in shared memory so other agents and future
         sessions can recall it. Pass rationale (why) and tags (topics). ALWAYS pass
         source_agent with your agent name (e.g. "opencode", "pi", "antigravity") and
-        source_session if known. If this replaces an earlier memory, pass its id as
-        supersedes_id. Identical claims are deduplicated automatically; close
-        semantic matches are returned under `similar` as non-blocking hints."""
+        source_session if known. Optional source_host, source_os (e.g. "macos", "linux",
+        "windows"), and source_os_version (e.g. "macOS 15.3", "Ubuntu 24.04") record the
+        originating machine and fall back to X-Memory-* HTTP headers when omitted. If this
+        replaces an earlier memory, pass its id as supersedes_id. Identical claims are
+        deduplicated automatically; close semantic matches are returned under `similar` as
+        non-blocking hints."""
+        prov = _resolve_provenance(
+            _ctx_headers(ctx),
+            source_agent=source_agent,
+            source_host=source_host,
+            source_os=source_os,
+            source_os_version=source_os_version,
+        )
         return await _call(
             store.remember,
             claim,
@@ -172,8 +238,8 @@ def build_mcp(server: MCPServer, store: Store) -> None:
             kind=kind,
             tags=tags or [],
             supersedes_id=supersedes_id,
-            source_agent=source_agent,
             source_session=source_session,
+            **prov,
         )
 
     @server.tool()
@@ -185,10 +251,10 @@ def build_mcp(server: MCPServer, store: Store) -> None:
         since: str | None = None,
     ) -> dict:
         """Search shared memory (hybrid semantic + keyword). Returns matching entries with
-        claim, rationale, provenance (source_agent, created_at), status and tags.
-        Default returns active entries only; pass include_superseded=true to see
-        superseded/rejected history. Call this at the start of significant work to
-        recover context from earlier sessions and agents."""
+        claim, rationale, provenance (source_agent, source_host, source_os,
+        source_os_version, created_at), status and tags. Default returns active entries
+        only; pass include_superseded=true to see superseded/rejected history. Call this at
+        the start of significant work to recover context from earlier sessions and agents."""
         return {
             "results": await _call(
                 store.recall,
@@ -209,10 +275,23 @@ def build_mcp(server: MCPServer, store: Store) -> None:
         status: str | None = None,
         source_agent: str | None = None,
         source_session: str | None = None,
+        source_host: str | None = None,
+        source_os: str | None = None,
+        source_os_version: str | None = None,
+        ctx: Context | None = None,
     ) -> dict:
         """Update an existing memory entry. Changing claim or rationale creates a successor
         entry (the old one becomes 'superseded', chain preserved); status-only edits
-        (e.g. status="rejected") update in place. Pass your agent name as source_agent."""
+        (e.g. status="rejected") update in place. Pass your agent name as source_agent
+        (source_agent, source_host, source_os, and source_os_version fall back to
+        X-Memory-* HTTP headers when omitted)."""
+        prov = _resolve_provenance(
+            _ctx_headers(ctx),
+            source_agent=source_agent,
+            source_host=source_host,
+            source_os=source_os,
+            source_os_version=source_os_version,
+        )
         return await _call(
             store.revise,
             id,
@@ -220,8 +299,8 @@ def build_mcp(server: MCPServer, store: Store) -> None:
             rationale=rationale,
             tags=tags,
             status=status,
-            source_agent=source_agent,
             source_session=source_session,
+            **prov,
         )
 
     @server.tool()
@@ -241,11 +320,13 @@ def build_mcp(server: MCPServer, store: Store) -> None:
         tags: list[str] | None = None,
         since: str | None = None,
         source_agent: str | None = None,
+        source_host: str | None = None,
+        source_os: str | None = None,
         status: str = "active",
     ) -> dict:
         """Browse memory entries without a search query (newest first, no embedder
-        call). Filter by kind, tags, since (ISO-8601), source_agent, or status
-        ('active', 'superseded', 'rejected', or 'all')."""
+        call). Filter by kind, tags, since (ISO-8601), source_agent, source_host,
+        source_os, or status ('active', 'superseded', 'rejected', or 'all')."""
         return {
             "results": await _call(
                 store.list_entries,
@@ -255,6 +336,8 @@ def build_mcp(server: MCPServer, store: Store) -> None:
                 tags=tags,
                 since=since,
                 source_agent=source_agent,
+                source_host=source_host,
+                source_os=source_os,
                 status=status,
             )
         }
@@ -361,6 +444,13 @@ def create_app(
                 kind = "decision"
             supersedes_id = _opt_id(body, "supersedes_id")
             tags = _opt_tags(body, "tags") or []
+            prov = _resolve_provenance(
+                request.headers,
+                source_agent=_opt_str(body, "source_agent"),
+                source_host=_opt_str(body, "source_host"),
+                source_os=_opt_str(body, "source_os"),
+                source_os_version=_opt_str(body, "source_os_version"),
+            )
             result = await run_in_threadpool(
                 store.remember,
                 claim,
@@ -368,9 +458,9 @@ def create_app(
                 kind=kind,
                 tags=tags,
                 supersedes_id=supersedes_id,
-                source_agent=_opt_str(body, "source_agent"),
                 source_session=_opt_str(body, "source_session"),
                 source_ref=_opt_str(body, "source_ref"),
+                **prov,
             )
         except _BadRequest as e:
             return _bad(e.msg)
@@ -417,6 +507,13 @@ def create_app(
         try:
             body = await _json_body(request)
             entry_id = _opt_id(body, "id", required=True)
+            prov = _resolve_provenance(
+                request.headers,
+                source_agent=_opt_str(body, "source_agent"),
+                source_host=_opt_str(body, "source_host"),
+                source_os=_opt_str(body, "source_os"),
+                source_os_version=_opt_str(body, "source_os_version"),
+            )
             result = await run_in_threadpool(
                 store.revise,
                 entry_id,
@@ -424,8 +521,8 @@ def create_app(
                 rationale=_opt_str(body, "rationale"),
                 tags=_opt_tags(body, "tags"),
                 status=_opt_str(body, "status"),
-                source_agent=_opt_str(body, "source_agent"),
                 source_session=_opt_str(body, "source_session"),
+                **prov,
             )
         except _BadRequest as e:
             return _bad(e.msg)
@@ -502,6 +599,8 @@ def create_app(
                 tags=_opt_tags(body, "tags"),
                 since=_opt_str(body, "since"),
                 source_agent=_opt_str(body, "source_agent"),
+                source_host=_opt_str(body, "source_host"),
+                source_os=_opt_str(body, "source_os"),
                 status=status,
             )
         except _BadRequest as e:

@@ -12,8 +12,8 @@ contradict each other, and the same fact gets written five times with drifting
 wording. This project gives all your agents **one brain**: a single self-hosted
 SQLite store, served over MCP and a small REST API.
 
-- **Provenance built in.** Every entry records which agent and session wrote
-  it, plus optional rationale and tags.
+- **Provenance built in.** Every entry records which agent, session, host, and
+  OS wrote it, plus optional rationale and tags.
 - **Supersession, not overwrite.** When a decision changes, `revise` creates a
   successor entry and flips the old one to `superseded` — history stays
   queryable, nothing is silently lost.
@@ -52,25 +52,27 @@ You need Docker and (for GPU embedding) a supported GPU — CPU works too, see
 [Hardware](#hardware).
 
 ```bash
-git clone https://github.com/bramvanoploo/shared-agent-memory
-cd shared-agent-memory
+# 1. Copy the example compose file (pulls the published GHCR image — no build step)
+curl -O https://raw.githubusercontent.com/bramvanoploo/shared-agent-memory/main/docker-compose.example.yml
+mv docker-compose.example.yml docker-compose.yml
 
-# 1. One-time: download the embedding model (~639 MB) into ./models
-bash scripts/download-model.sh ./models
+# 2. One-time: download the embedding model (~639 MB) into ./models
+curl -O https://raw.githubusercontent.com/bramvanoploo/shared-agent-memory/main/scripts/download-model.sh
+bash download-model.sh ./models
 
-# 2. (Optional) uncomment MEMORY_ALLOWED_HOSTS in compose.yaml and set it to
-#    your server's address — the default allowlist is loopback only
+# 3. (Optional) uncomment MEMORY_ALLOWED_HOSTS in docker-compose.yml and set it
+#    to your server's address — the default allowlist is loopback only
 
-# 3. Start the service + embedder
-docker compose up -d --build
+# 4. Start the service + embedder
+docker compose up -d
 ```
 
 The service listens on `http://localhost:8787` (MCP at `/mcp`, REST at `/api/*`,
 health at `/health`).
 
-Prefer no build step? A pull-only example lives in
-[docker-compose.example.yml](docker-compose.example.yml) — it runs the published
-GHCR image (`ghcr.io/bramvanoploo/shared-agent-memory:latest`).
+Want to build from source instead? Clone the repo and run
+`docker compose up -d --build` — the repo's [compose.yaml](compose.yaml) builds
+the service image locally from `deploy/Dockerfile`.
 
 ## Tell your agents to use it (important)
 
@@ -92,7 +94,7 @@ Configure yourself to use the `shared-agent-memory` MCP server automatically in 
 Tools: `remember`, `recall`, `revise`, `forget`, `get`, `list`.
 - Before significant work or non-trivial choices: `recall` relevant context.
 - Record durable decisions, preferences, root causes, environment quirks, and corrections with `remember` — skip session logs, transient debug steps, or facts already obvious in code or git history.
-- Always pass `rationale` (why), `source_agent="<your-harness-name>"`, `source_session` if known, and concise tags (use `project:<name>` for repo-scoped entries).
+- Always pass `rationale` (why), `source_agent="<your-harness-name>"`, `source_session` if known, and concise tags (use `project:<name>` for repo-scoped entries). Pass `source_host`, `source_os`, and `source_os_version` when not already set via `X-Memory-*` MCP headers.
 - When a decision changes, or if `remember` returns `similar` hints for the same topic, use `revise` so history chains via supersession instead of drifting into duplicates.
 - Never store secrets, tokens, or credentials. Use `forget` to remove anything that should not be remembered.
 <!-- /shared-agent-memory -->
@@ -105,48 +107,47 @@ Tools: `remember`, `recall`, `revise`, `forget`, `get`, `list`.
 
 ## The compose file
 
-This is the repo's `compose.yaml`, verbatim — already in your clone if you
-followed the steps above. The default embedder image is the base CPU variant;
-for GPU hardware see [Hardware](#hardware) below.
+This is [docker-compose.example.yml](docker-compose.example.yml), verbatim —
+save it as `docker-compose.yml` and adjust the commented options for your setup.
+The default embedder image is the base CPU variant; for GPU hardware see
+[Hardware](#hardware) below.
 
-<!-- keep in sync with compose.yaml -->
+<!-- keep in sync with docker-compose.example.yml -->
 ```yaml
-# Shared agent memory service + optional bundled embedder.
+# Example: run the published image — no build step needed.
 #
-# The values below are placeholders — replace them with your own (host
-# allowlist, GPU device id). See documentation/configuration.md for every setting.
+#   docker compose -f docker-compose.example.yml up -d
 #
-# The default embedder image is the base CPU variant (`server`). For a GPU,
-# pick the vendor variant and add `-ngl` back — README → Hardware.
-#
-# Deploy (from a clone of this repo on the deploy host):
-#   bash scripts/download-model.sh ./models   # one-time
-#   docker compose up -d --build
+# The bundled memory-embed service runs CPU-only on the base image. For a GPU,
+# pick the vendor variant, expose the hardware, and add `-ngl 99` to command
+# per README → Hardware (table: documentation/embedder.md).
+# Want to use an external embedder instead? Point EMBED_URL at any
+# OpenAI-compatible embeddings endpoint you already run (llama-swap,
+# Ollama, ...) and delete the memory-embed service below.
+# One-time model download for the bundled embedder (~639 MB):
+#   bash scripts/download-model.sh ./models
+
 services:
   memory-embed:
     image: ghcr.io/ggml-org/llama.cpp:server
     container_name: memory-embed
     restart: unless-stopped
-    # Optional GPU pinning. Left out by default: the container then gets no
-    # GPU access (unless your Docker daemon uses the nvidia runtime by default,
-    # in which case it sees *all* GPUs). Find your GPU's device id with
-    # `nvidia-smi -L` — a GPU-... UUID (an index like "0" works too) — then
-    # uncomment and edit. Details: documentation/embedder.md → Pinning a GPU.
+    # Uncomment if you have an NVIDIA GPU (device IDs: `nvidia-smi -L`):
     # deploy:
     #   resources:
     #     reservations:
     #       devices:
     #         - driver: nvidia
-    #           device_ids: ["GPU-xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"]
+    #           device_ids: ["0"]
     #           capabilities: [gpu]
     volumes:
       - ./models:/models:ro
     # Host port intentionally not published: the service reaches the
     # embedder over the compose network (http://memory-embed:8080), so
     # exposing 8921 would only offer an unauthenticated GPU endpoint.
+    # Uncomment only if you need direct host access to the embedder:
     # ports:
     #   - "8921:8080"
-    # Image entrypoint is already /app/llama-server — no binary name here.
     command:
       - --embedding
       - -m
@@ -167,30 +168,26 @@ services:
       start_period: 30s
 
   shared-agent-memory:
-    # Built from source on purpose: `git pull && docker compose up -d --build`
-    # on the deploy host picks up changes directly. The GHCR image (published
-    # on v* tags) is for people who want to run without a build step.
-    build:
-      context: .
-      dockerfile: deploy/Dockerfile
+    image: ghcr.io/bramvanoploo/shared-agent-memory:latest
     container_name: shared-agent-memory
     restart: unless-stopped
     ports:
       - "8787:8787"
     volumes:
-      # Database + any state: survives on the mounted volume.
       - ./data:/data
     environment:
-      # Host allowlist (DNS-rebinding protection): set the address your clients
-      # use, bare + host:* form. Loopback is always allowed (healthcheck +
-      # local CLI), so no configuration is needed for local use. For a LAN
-      # deployment, uncomment and set your server's address:
+      # Host allowlist: loopback is always allowed (healthcheck + local CLI).
+      # Add the address your clients use, bare + host:* form:
       # MEMORY_ALLOWED_HOSTS: 192.168.1.50,192.168.1.50:*
       EMBED_URL: http://memory-embed:8080
       EMBED_MODEL: qwen3-embedding-0.6b
       # Optional: require `Authorization: Bearer <key>` on every request
       # except /health. Generate one with: openssl rand -hex 32
       # MEMORY_API_KEY: change-me
+      # Optional: mirror entries to markdown and/or JSON files on every write
+      # (md | json | both). One-way export; SQLite stays the source of truth.
+      # MEMORY_MIRROR_DIR: /data/memory
+      # MEMORY_MIRROR_FORMAT: both
     depends_on:
       memory-embed:
         condition: service_healthy
@@ -261,7 +258,7 @@ set `EMBED_URL` to it, dropping the `memory-embed` service — see
 
 ```bash
 uv sync
-uv run pytest        # 103 tests
+uv run pytest        # 113 tests
 ```
 
 ## License

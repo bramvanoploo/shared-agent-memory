@@ -2,7 +2,7 @@
 
 Settings resolve as: **environment variable → config file (optional) → built-in
 default.** Environment variables are the normal way to configure — set them in
-`compose.yaml` or `docker run -e`. Everything has a sane default except the host
+`docker-compose.yml` or `docker run -e`. Everything has a sane default except the host
 allowlist (see below).
 
 Optionally, a TOML config file can be mounted and pointed at with `MEMORY_CONFIG`
@@ -87,7 +87,7 @@ The key is env-var only — it never goes in the TOML config file.
 | `/data`        | `./data`                    | SQLite database + state |
 
 On a NAS, point this at your appdata directory (e.g. edit the `volumes:` line
-in `compose.yaml`, or symlink `./data` to it).
+in `docker-compose.yml`, or symlink `./data` to it).
 
 ## Backups
 

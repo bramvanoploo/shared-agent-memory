@@ -51,7 +51,7 @@ GPU 0: NVIDIA Quadro P2200 (UUID: GPU-1a2b3c4d-1234-...)
 ```
 
 (`nvidia-smi --query-gpu=index,name,uuid --format=csv` works too.) Then
-uncomment the `deploy:` block under `memory-embed` in `compose.yaml` and put
+uncomment the `deploy:` block under `memory-embed` in `docker-compose.yml` and put
 the UUID in `device_ids` — an index like `"0"` works there as well. List
 several ids to spread layers across multiple GPUs. No GPU to give? Run the
 embedder elsewhere and set `EMBED_URL` to it.
