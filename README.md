@@ -94,7 +94,7 @@ Configure yourself to use the `shared-agent-memory` MCP server automatically in 
 Tools: `remember`, `recall`, `revise`, `forget`, `get`, `list`.
 - Before significant work or non-trivial choices: `recall` relevant context.
 - Record durable decisions, preferences, root causes, environment quirks, and corrections with `remember` — skip session logs, transient debug steps, or facts already obvious in code or git history.
-- Always pass `rationale` (why), `source_agent="<your-harness-name>"`, `source_session` if known, and concise tags (use `project:<name>` for repo-scoped entries). Pass `source_host`, `source_os`, and `source_os_version` when not already set via `X-Memory-*` MCP headers.
+- Always pass `rationale` (why), `source_agent="<your-harness-name>"`, `source_session` if known, `project="<repo-name>"` for repo-scoped entries, and concise tags (also keep `project:<name>` if you want tag filtering). Pass `source_host`, `source_os`, and `source_os_version` when not already set via `X-Memory-*` MCP headers.
 - When a decision changes, or if `remember` returns `similar` hints for the same topic, use `revise` so history chains via supersession instead of drifting into duplicates.
 - Never store secrets, tokens, or credentials. Use `forget` to remove anything that should not be remembered.
 <!-- /shared-agent-memory -->
@@ -148,6 +148,26 @@ services:
     # Uncomment only if you need direct host access to the embedder:
     # ports:
     #   - "8921:8080"
+    environment:
+      # Auto-unload the model from RAM/VRAM when idle ("true" | "false").
+      EMBED_AUTO_OFFLOAD: ${EMBED_AUTO_OFFLOAD:-true}
+      # Seconds of inactivity before unloading (when EMBED_AUTO_OFFLOAD=true).
+      EMBED_SLEEP_IDLE_SECONDS: ${EMBED_SLEEP_IDLE_SECONDS:-300}
+    # Forwards `command:` args to /app/llama-server and appends
+    # --sleep-idle-seconds only when EMBED_AUTO_OFFLOAD is enabled.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        case "$${EMBED_AUTO_OFFLOAD:-true}" in
+          1|[Tt][Rr][Uu][Ee]|[Yy][Ee][Ss]|[Oo][Nn])
+            exec /app/llama-server "$$@" --sleep-idle-seconds "$${EMBED_SLEEP_IDLE_SECONDS:-300}" ;;
+          0|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]|[Oo][Ff][Ff])
+            exec /app/llama-server "$$@" ;;
+          *)
+            echo "invalid EMBED_AUTO_OFFLOAD: $$EMBED_AUTO_OFFLOAD (expected true or false)" >&2; exit 1 ;;
+        esac
+      - _
     command:
       - --embedding
       - -m
@@ -162,7 +182,7 @@ services:
       - "1"
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
-      interval: 30s
+      interval: 60s
       timeout: 5s
       retries: 10
       start_period: 30s
@@ -192,8 +212,8 @@ services:
       memory-embed:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8787/health', timeout=5)"]
-      interval: 30s
+      test: ["CMD", "python", "-c", "import http.client, sys; c = http.client.HTTPConnection('127.0.0.1', 8787, timeout=5); c.request('GET', '/health'); sys.exit(0 if c.getresponse().status == 200 else 1)"]
+      interval: 60s
       timeout: 10s
       retries: 3
       start_period: 15s

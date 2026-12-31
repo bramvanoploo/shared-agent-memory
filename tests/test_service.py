@@ -375,6 +375,7 @@ def test_rest_provenance_headers_and_overrides(app):
         "X-Memory-Host": "brams-mbp",
         "X-Memory-OS": "macos",
         "X-Memory-OS-Version": "macOS 15.3",
+        "X-Memory-Project": "shared-agent-memory",
     }
     # Headers act as fallback when JSON omits provenance fields.
     r1 = c.post("/api/remember", json={"claim": "From headers."}, headers=hdrs)
@@ -384,11 +385,12 @@ def test_rest_provenance_headers_and_overrides(app):
     assert e1["source_host"] == "brams-mbp"
     assert e1["source_os"] == "macos"
     assert e1["source_os_version"] == "macOS 15.3"
+    assert e1["project"] == "shared-agent-memory"
 
     # Explicit JSON fields win over headers; omitted ones still fall back.
     r2 = c.post(
         "/api/remember",
-        json={"claim": "Partial override.", "source_host": "nas", "source_os": "linux"},
+        json={"claim": "Partial override.", "source_host": "nas", "source_os": "linux", "project": "other-proj"},
         headers=hdrs,
     )
     assert r2.status_code == 200
@@ -397,6 +399,7 @@ def test_rest_provenance_headers_and_overrides(app):
     assert e2["source_host"] == "nas"
     assert e2["source_os"] == "linux"
     assert e2["source_os_version"] == "macOS 15.3"
+    assert e2["project"] == "other-proj"
 
     # Revise also honors header fallback.
     r3 = c.post(
@@ -407,6 +410,7 @@ def test_rest_provenance_headers_and_overrides(app):
             "X-Memory-Host": "desktop",
             "X-Memory-OS": "linux",
             "X-Memory-OS-Version": "Ubuntu 24.04",
+            "X-Memory-Project": "shared-agent-memory",
         },
     )
     assert r3.status_code == 200
@@ -415,15 +419,22 @@ def test_rest_provenance_headers_and_overrides(app):
     assert e3["source_host"] == "desktop"
     assert e3["source_os"] == "linux"
     assert e3["source_os_version"] == "Ubuntu 24.04"
+    # X-Memory-Project must NOT override an existing entry's project on revise.
+    assert e3["project"] == "other-proj"
 
-    # List filters + stats
+    # List/recall filters + stats
     by_host = c.post("/api/list", json={"source_host": "brams-mbp"}).json()["results"]
     assert [e["id"] for e in by_host] == [e1["id"]]
     by_os = c.post("/api/list", json={"source_os": "linux"}).json()["results"]
     assert [e["id"] for e in by_os] == [e3["id"]]
+    by_proj = c.post("/api/list", json={"project": "shared-agent-memory"}).json()["results"]
+    assert [e["id"] for e in by_proj] == [e1["id"]]
+    rec_proj = c.post("/api/recall", json={"query": "headers", "project": "shared-agent-memory"}).json()["results"]
+    assert [e["id"] for e in rec_proj] == [e1["id"]]
     st = c.get("/api/stats").json()
     assert st["by_host"] == {"brams-mbp": 1, "desktop": 1, "nas": 1}
     assert st["by_os"] == {"linux": 2, "macos": 1}
+    assert st["by_project"] == {"other-proj": 2, "shared-agent-memory": 1}
 
 
 def test_mcp_provenance_headers_and_overrides(store):
@@ -451,6 +462,7 @@ def test_mcp_provenance_headers_and_overrides(store):
             "X-Memory-Host": "brams-mbp",
             "X-Memory-OS": "macos",
             "X-Memory-OS-Version": "macOS 15.3",
+            "X-Memory-Project": "shared-agent-memory",
         }
         async with httpx.AsyncClient(headers=headers) as http_client:
             async with streamable_http_client(url, http_client=http_client) as (read, write):
@@ -464,11 +476,17 @@ def test_mcp_provenance_headers_and_overrides(store):
                     assert e1["source_host"] == "brams-mbp"
                     assert e1["source_os"] == "macos"
                     assert e1["source_os_version"] == "macOS 15.3"
+                    assert e1["project"] == "shared-agent-memory"
 
                     # Explicit arg overrides header; omitted args still fall back.
                     r2 = await session.call_tool(
                         "remember",
-                        {"claim": "MCP explicit override.", "source_host": "nas", "source_os": "linux"},
+                        {
+                            "claim": "MCP explicit override.",
+                            "source_host": "nas",
+                            "source_os": "linux",
+                            "project": "other-proj",
+                        },
                     )
                     assert not r2.is_error
                     id2 = json.loads(r2.content[0].text)["id"]
@@ -477,12 +495,35 @@ def test_mcp_provenance_headers_and_overrides(store):
                     assert e2["source_host"] == "nas"
                     assert e2["source_os"] == "linux"
                     assert e2["source_os_version"] == "macOS 15.3"
+                    assert e2["project"] == "other-proj"
 
-                    # Revise falls back to headers too.
+                    # Revise falls back to machine/agent headers, but inherits existing project.
                     r3 = await session.call_tool(
                         "revise", {"id": id2, "claim": "MCP revised with headers."}
                     )
                     assert not r3.is_error
+                    id3 = json.loads(r3.content[0].text)["id"]
+                    e3 = json.loads((await session.call_tool("get", {"id": id3})).content[0].text)
+                    assert e3["project"] == "other-proj"
+
+                    # MCP list and recall filter by project.
+                    listed = json.loads(
+                        (
+                            await session.call_tool(
+                                "list", {"project": "shared-agent-memory"}
+                            )
+                        ).content[0].text
+                    )["results"]
+                    assert [e["id"] for e in listed] == [id1]
+                    recalled = json.loads(
+                        (
+                            await session.call_tool(
+                                "recall",
+                                {"query": "MCP", "project": "shared-agent-memory"},
+                            )
+                        ).content[0].text
+                    )["results"]
+                    assert [e["id"] for e in recalled] == [id1]
                     id3 = json.loads(r3.content[0].text)["id"]
                     e3 = json.loads((await session.call_tool("get", {"id": id3})).content[0].text)
                     assert e3["source_host"] == "brams-mbp"

@@ -147,12 +147,14 @@ def main():
     sp.add_argument("--host")
     sp.add_argument("--os", dest="source_os")
     sp.add_argument("--os-version")
+    sp.add_argument("--project")
     sp.add_argument("--supersedes", type=int)
 
     sp = sub.add_parser("recall", help="search memory")
     sp.add_argument("query")
     sp.add_argument("--limit", type=int, default=8)
     sp.add_argument("--tags")
+    sp.add_argument("--project")
     sp.add_argument("--all", action="store_true", help="include superseded/rejected")
     sp.add_argument("--since")
 
@@ -167,6 +169,7 @@ def main():
     sp.add_argument("--host")
     sp.add_argument("--os", dest="source_os")
     sp.add_argument("--os-version")
+    sp.add_argument("--project")
 
     sp = sub.add_parser("forget", help="permanently delete an entry")
     sp.add_argument("id", type=int)
@@ -187,6 +190,7 @@ def main():
     sp.add_argument("--agent")
     sp.add_argument("--host")
     sp.add_argument("--os", dest="source_os")
+    sp.add_argument("--project")
     sp.add_argument("--status", default="active")
 
     sub.add_parser("stats", help="show counts by status, kind, agent, and top tags")
@@ -210,6 +214,7 @@ def main():
                 "source_host": args.host,
                 "source_os": args.source_os,
                 "source_os_version": args.os_version,
+                "project": args.project,
             },
             extra_headers=_default_provenance_headers(),
         )
@@ -224,6 +229,7 @@ def main():
                 "query": args.query,
                 "limit": args.limit,
                 "tags": tags(args.tags),
+                "project": args.project,
                 "include_superseded": args.all,
                 "since": args.since,
             },
@@ -248,6 +254,7 @@ def main():
                 "source_host": args.host,
                 "source_os": args.source_os,
                 "source_os_version": args.os_version,
+                "project": args.project,
             },
             extra_headers=_default_provenance_headers(),
         )
@@ -282,6 +289,8 @@ def main():
         )
         if e.get("rationale"):
             print("  rationale: {}".format(e["rationale"]))
+        if e.get("project"):
+            print("  project: {}".format(e["project"]))
         if e.get("tags"):
             print("  tags: {}".format(", ".join(e["tags"])))
         if e.get("supersedes_id") is not None:
@@ -312,6 +321,7 @@ def main():
                 "source_agent": args.agent,
                 "source_host": args.host,
                 "source_os": args.source_os,
+                "project": args.project,
                 "status": args.status,
             },
         )
@@ -337,6 +347,8 @@ def main():
             print("by host: " + ", ".join("{}={}".format(k, v) for k, v in s["by_host"].items()))
         if s.get("by_os"):
             print("by os: " + ", ".join("{}={}".format(k, v) for k, v in s["by_os"].items()))
+        if s.get("by_project"):
+            print("by project: " + ", ".join("{}={}".format(k, v) for k, v in s["by_project"].items()))
         if s["top_tags"]:
             print("top tags: " + ", ".join("{} ({})".format(t["tag"], t["count"]) for t in s["top_tags"]))
     elif args.cmd == "backup":

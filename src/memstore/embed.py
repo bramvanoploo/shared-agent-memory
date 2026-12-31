@@ -19,7 +19,7 @@ class EmbedderClient:
         self,
         base_url: str,
         model: str = "qwen3-embedding-0.6b",
-        timeout: float = 10.0,
+        timeout: float = 30.0,
     ):
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -81,7 +81,7 @@ def build_store(
     dim: int = 1024,
     base_url: str = "http://127.0.0.1:8921",
     model: str = "qwen3-embedding-0.6b",
-    timeout: float = 10.0,
+    timeout: float = 30.0,
     mirror_dir=None,
     mirror_format: str = "md",
 ):

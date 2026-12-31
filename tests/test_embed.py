@@ -74,6 +74,10 @@ def client(stub_url):
     return EmbedderClient(stub_url, timeout=5.0)
 
 
+def test_default_timeout_allows_idle_wake():
+    assert EmbedderClient("http://127.0.0.1:8080").timeout == 30.0
+
+
 def test_embed_returns_vectors(client):
     vecs = client.embed(["alpha", "beta"])
     assert vecs == [[0.5, 0.5], [0.5, 0.5]]

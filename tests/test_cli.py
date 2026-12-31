@@ -213,6 +213,8 @@ def test_cli_provenance_autodetect_and_overrides(server_url):
             "freebsd",
             "--os-version",
             "FreeBSD 14.2",
+            "--project",
+            "shared-agent-memory",
         ],
         server_url,
     )
@@ -221,17 +223,22 @@ def test_cli_provenance_autodetect_and_overrides(server_url):
     sh2 = mem(["show", id2], server_url)
     assert "host: custom-box" in sh2.stdout
     assert "os: freebsd (FreeBSD 14.2)" in sh2.stdout
+    assert "project: shared-agent-memory" in sh2.stdout
 
-    # list filters by --host and --os
-    rl = mem(["list", "--host", "custom-box", "--os", "freebsd"], server_url)
+    # list and recall filter by --project
+    rl = mem(["list", "--host", "custom-box", "--os", "freebsd", "--project", "shared-agent-memory"], server_url)
     assert rl.returncode == 0, rl.stderr
     assert "Explicit system." in rl.stdout and "Auto-detected system." not in rl.stdout
+    rr = mem(["recall", "system", "--project", "shared-agent-memory"], server_url)
+    assert rr.returncode == 0, rr.stderr
+    assert "Explicit system." in rr.stdout and "Auto-detected system." not in rr.stdout
 
-    # stats prints by host / by os
+    # stats prints by host / by os / by project
     rst = mem(["stats"], server_url)
     assert rst.returncode == 0, rst.stderr
     assert "by host:" in rst.stdout and "custom-box=1" in rst.stdout
     assert "by os:" in rst.stdout and "freebsd=1" in rst.stdout
+    assert "by project:" in rst.stdout and "shared-agent-memory=1" in rst.stdout
 
 
 def test_cli_os_detection_cross_platform(monkeypatch, tmp_path):

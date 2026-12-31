@@ -10,6 +10,36 @@ refuses to start on a mismatch — a wrong `embed_dim` fails loudly, not subtly.
 Switching to a different model changes the vector space and requires a full
 re-embed.
 
+## Idle memory offloading & low-RAM options
+
+The bundled compose files enable automatic idle offloading by default using
+two environment variables on `memory-embed`:
+
+- `EMBED_AUTO_OFFLOAD` (default `true`) — toggles `--sleep-idle-seconds` on or
+  off (`true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`).
+- `EMBED_SLEEP_IDLE_SECONDS` (default `300`) — seconds of inactivity before
+  unloading the model (only used when `EMBED_AUTO_OFFLOAD` is enabled).
+
+After 5 minutes with no embedding requests, `llama-server` unloads the model
+and its KV cache — dropping idle RAM from ~750–900 MB down to ~20–40 MB (and
+freeing VRAM when GPU-offloaded). The next `remember`, `recall`, or `revise`
+request automatically wakes and reloads the model (~0.2–0.5s on SSD, longer on
+cold spinning HDD), and `EmbedderClient` defaults to a 30s request timeout so
+cold wakes succeed without retries. `GET /health` explicitly bypasses sleep, so
+container healthchecks do not keep the model resident or reset the idle timer.
+
+To keep the model loaded permanently, set `EMBED_AUTO_OFFLOAD=false` (in your
+`.env`, shell, or `memory-embed.environment:`). To adjust the unload delay,
+set `EMBED_SLEEP_IDLE_SECONDS` (for example, `60`).
+
+Other ways to reduce embedder memory further:
+
+- **External idle-unloading server:** Point `EMBED_URL` at an existing
+  `llama-swap` or Ollama instance that unloads idle models, and remove the
+  `memory-embed` service from compose.
+- **Smaller embedding model:** Switch to a smaller GGUF model and run
+  `python -m memstore.reembed` (below) to rebuild `vec_entries`.
+
 ## External embedders
 
 `EMBED_URL` can point at any OpenAI-compatible embeddings server instead (e.g.
