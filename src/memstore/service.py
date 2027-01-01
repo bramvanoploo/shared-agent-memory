@@ -148,9 +148,10 @@ def _cursor_tuple(cursor):
 
 def _list_with_cursor(store, limit, cursor, **kwargs):
     cursor = _cursor_tuple(cursor)
-    rows = store.list_entries(limit=limit, cursor=cursor, **kwargs)
+    effective_limit = max(1, min(100, limit))
+    rows = store.list_entries(limit=effective_limit, cursor=cursor, **kwargs)
     next_cursor = None
-    if len(rows) == limit:
+    if len(rows) == effective_limit:
         next_cursor = {"created_at": rows[-1]["created_at"], "id": rows[-1]["id"]}
     return {"results": rows, "next_cursor": next_cursor}
 

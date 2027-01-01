@@ -14,6 +14,19 @@ def app(store):
     return create_app(store)
 
 
+def test_clamped_limit_cursor(store):
+    from memstore.service import _list_with_cursor
+
+    for i in range(101):
+        store.remember(f"clamped cursor entry {i}")
+    page = _list_with_cursor(store, 1000, None)
+    assert len(page["results"]) == 100
+    assert page["next_cursor"] is not None
+    page0 = _list_with_cursor(store, 0, None)
+    assert len(page0["results"]) == 1
+    assert page0["next_cursor"] is not None
+
+
 def test_health(app):
     r = TestClient(app, base_url="http://localhost").get("/health")
     assert r.status_code == 200
