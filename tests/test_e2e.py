@@ -2,7 +2,7 @@
 
 Spawns the real `python -m memstore.service` subprocess configured via a real
 TOML file and `MEMORY_API_KEY`, wired to a local stub `/v1/embeddings` HTTP
-server. Exercises authenticated streamable-HTTP MCP, REST, `bin/mem` CLI,
+server. Exercises authenticated streamable-HTTP MCP, REST, `bin/sam` CLI,
 markdown/JSON mirrors, online backup, restart persistence, and `reembed`
 dimension migration.
 """
@@ -22,7 +22,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import httpx
 
-CLI = os.path.join(os.path.dirname(__file__), "..", "bin", "mem")
+CLI = os.path.join(os.path.dirname(__file__), "..", "bin", "sam")
 
 
 def _free_port() -> int:
@@ -210,7 +210,7 @@ def test_e2e_full_lifecycle_mcp_rest_cli_restart_and_reembed(tmp_path):
         assert rev.status_code == 200 and rev.json()["created"] is True
         id2 = rev.json()["id"]
 
-        # 3. Real `bin/mem` CLI against the running service.
+        # 3. Real `bin/sam` CLI against the running service.
         cli_env = {**os.environ, "MEMORY_URL": base_url, "MEMORY_API_KEY": api_key}
 
         def run_cli(*args):

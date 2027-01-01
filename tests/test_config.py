@@ -63,7 +63,7 @@ def test_invalid_config_value_exits(tmp_path, monkeypatch):
 
 def test_allowed_hosts_env_adds_to_loopback(monkeypatch):
     """MEMORY_ALLOWED_HOSTS adds hosts, it does not replace the loopback
-    default: the container healthcheck, bin/mem and selfcheck all call
+    default: the container healthcheck, bin/sam and selfcheck all call
     127.0.0.1/localhost."""
     from memstore import service
 

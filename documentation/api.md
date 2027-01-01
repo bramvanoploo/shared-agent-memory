@@ -54,7 +54,7 @@ The six MCP tools are `remember`, `recall`, `revise`, `forget`, `get`, and
 - **`list`** — browse entries newest-first without calling the embedder; filter
   by `kind`, `project`, `tags`, `since`, `source_agent`, `source_host`,
   `source_os`, or `status` (`active`, `superseded`, `rejected`, or `all`), with
-  `limit` and `offset`.
+  `limit` and keyset pagination via `cursor`.
 
 Agents should pass their name as `source_agent` and record *why* something
 changed, not just what.
@@ -104,8 +104,8 @@ POST /api/revise           {id, claim?, rationale?, project?, tags?, status?, so
                             source_session?, source_host?, source_os?, source_os_version?}
 POST /api/forget           {id}
 GET  /api/entry/{id}       (?chain=1 to include supersession chain)
-POST /api/list             {limit?, offset?, kind?, project?, tags?, since?, source_agent?,
-                            source_host?, source_os?, status?}
+POST /api/list             {limit?, cursor? {created_at, id}, kind?, project?, tags?, since?, source_agent?,
+                            source_host?, source_os?, status?}  → {results, next_cursor?}
 GET  /api/stats            → {total, by_status, by_kind, by_agent, by_host, by_os, by_project, top_tags}
 GET  /api/export           → Markdown dump of all entries
 GET  /api/backup           → Consistent SQLite snapshot (application/vnd.sqlite3)
@@ -120,19 +120,20 @@ inherits the existing entry's project.
 
 ## CLI
 
-A stdlib-only CLI wraps these: `MEMORY_URL=http://YOUR_SERVER:8787 bin/mem --help`.
-On `remember` and `revise`, `bin/mem` auto-detects the local hostname, OS, and
-OS/distro version and sends them via `X-Memory-*` headers (override with
-`--host`, `--os`, `--os-version`).
+A stdlib-only CLI wraps these. After `pip install memstore`, the `sam` command
+is on PATH; from a checkout, `MEMORY_URL=http://YOUR_SERVER:8787 bin/sam
+--help` also works. On `remember` and `revise`, auto-detected hostname, OS, and
+OS/distro version are sent via `X-Memory-*` headers (override with `--host`,
+`--os`, `--os-version`).
 
 ```bash
-bin/mem remember --claim "..." --rationale "..." --kind decision --project P --tags a,b --agent opencode [--host H] [--os O] [--os-version V]
-bin/mem recall "query" [--limit 8] [--project P] [--tags a,b] [--since 2026-01-01] [--all]
-bin/mem show <id> [--chain]
-bin/mem list [--limit 20] [--offset 0] [--kind K] [--project P] [--tags a,b] [--since ISO] [--agent A] [--host H] [--os O] [--status active]
-bin/mem revise <id> [--claim "..."] [--rationale "..."] [--project P] [--status rejected] [--tags a,b] [--host H] [--os O] [--os-version V]
-bin/mem forget <id>
-bin/mem stats
-bin/mem export memory.md
-bin/mem backup memory-backup.db
+bin/sam remember --claim "..." --rationale "..." --kind decision --project P --tags a,b --agent opencode [--host H] [--os O] [--os-version V]
+bin/sam recall "query" [--limit 8] [--project P] [--tags a,b] [--since 2026-01-01] [--all]
+bin/sam show <id> [--chain]
+bin/sam list [--limit 20] [--cursor created_at|id] [--kind K] [--project P] [--tags a,b] [--since ISO] [--agent A] [--host H] [--os O] [--status active]
+bin/sam revise <id> [--claim "..."] [--rationale "..."] [--project P] [--status rejected] [--tags a,b] [--host H] [--os O] [--os-version V]
+bin/sam forget <id>
+bin/sam stats
+bin/sam export memory.md
+bin/sam backup memory-backup.db
 ```

@@ -443,6 +443,26 @@ def test_schema_creates_query_indexes(store):
     assert "USE TEMP B-TREE" not in list_plan
 
 
+def test_active_content_hash_index_is_unique_per_project(store):
+    import sqlite3
+
+    def _insert(project):
+        with store.db:
+            store.db.execute(
+                "INSERT INTO entries(kind, claim, status, tags, content_hash, project,"
+                " created_at, updated_at) VALUES ('decision', 'dup claim.', 'active', '[]',"
+                " 'dup-hash', ?, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+                (project,),
+            )
+
+    _insert(None)
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert(None)
+    _insert("app-a")
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert("app-a")
+
+
 def test_mirror_index_stays_empty_when_mirror_disabled(store):
     a = store.remember("Alpha without mirror.")
     b = store.remember("Beta without mirror.", supersedes_id=a["id"])
@@ -976,17 +996,36 @@ def test_list_entries_filters_and_pagination(tmp_path):
         calls.clear()
         # Active newest-first (e3 then e2; e1 is superseded).
         assert [e["id"] for e in s.list_entries()] == [e3["id"], e2["id"]]
-        assert [e["id"] for e in s.list_entries(limit=1, offset=1)] == [e2["id"]]
+        page1 = s.list_entries(limit=1)
+        assert [e["id"] for e in page1] == [e3["id"]]
+        page2 = s.list_entries(
+            limit=1, cursor=(page1[-1]["created_at"], page1[-1]["id"])
+        )
+        assert [e["id"] for e in page2] == [e2["id"]]
         assert [e["id"] for e in s.list_entries(kind="decision", source_agent="pi")] == [e3["id"]]
         assert [e["id"] for e in s.list_entries(tags=["b"])] == [e2["id"]]
         assert [e["id"] for e in s.list_entries(since="2026-01-01")] == [e3["id"]]
         assert [e["id"] for e in s.list_entries(status="superseded")] == [e1["id"]]
         assert len(s.list_entries(status="all")) == 3
         assert calls == []  # zero embedder calls
+        # Same-timestamp tie: the keyset cursor must not skip or repeat a row.
+        s.db.execute(
+            "UPDATE entries SET created_at = '2026-06-01T00:00:00+00:00' WHERE id IN (?, ?)",
+            (e2["id"], e3["id"]),
+        )
+        s.db.commit()
+        tie_page1 = s.list_entries(limit=1)
+        assert [e["id"] for e in tie_page1] == [e3["id"]]
+        tie_page2 = s.list_entries(
+            limit=1, cursor=(tie_page1[-1]["created_at"], tie_page1[-1]["id"])
+        )
+        assert [e["id"] for e in tie_page2] == [e2["id"]]
         with pytest.raises(ValueError):
             s.list_entries(status="bogus")
         with pytest.raises(ValueError):
-            s.list_entries(offset=-1)
+            s.list_entries(cursor=("not-a-timestamp", 1))
+        with pytest.raises(ValueError):
+            s.list_entries(cursor=("2026-01-01T00:00:00+00:00", "not-an-id"))
     finally:
         s.close()
 

@@ -345,8 +345,20 @@ def test_rest_get_list_stats_backup(app, tmp_path):
     assert lst.status_code == 200
     assert [e["id"] for e in lst.json()["results"]] == [r2["id"], r1["id"]]
     assert c.post("/api/list", json={"limit": 0}).status_code == 400
-    assert c.post("/api/list", json={"offset": -1}).status_code == 400
+    assert c.post("/api/list", json={"cursor": {"created_at": 123, "id": 1}}).status_code == 400
     assert c.post("/api/list", json={"status": "invalid"}).status_code == 400
+    # Keyset pagination: page 2 starts strictly older than page 1's last row.
+    page1 = c.post("/api/list", json={"status": "all", "kind": "fact", "limit": 1}).json()
+    assert [e["id"] for e in page1["results"]] == [r2["id"]]
+    assert page1["next_cursor"] == {
+        "created_at": page1["results"][0]["created_at"],
+        "id": r2["id"],
+    }
+    page2 = c.post(
+        "/api/list",
+        json={"status": "all", "kind": "fact", "limit": 1, "cursor": page1["next_cursor"]},
+    ).json()
+    assert [e["id"] for e in page2["results"]] == [r1["id"]]
 
     # GET /api/stats
     st = c.get("/api/stats")

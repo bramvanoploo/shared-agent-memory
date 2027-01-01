@@ -40,8 +40,12 @@ def reembed_db(
     *,
     batch_size: int = 32,
     backup: bool = True,
+    dry_run: bool = False,
 ) -> dict:
-    """Re-embed every row in `entries` and replace `vec_entries` transactionally."""
+    """Re-embed every row in `entries` and replace `vec_entries` transactionally.
+
+    With dry_run=True, only the dimension probe runs (one embed request): no backup,
+    no embedding of entry texts, no database writes."""
     if not isinstance(batch_size, int) or isinstance(batch_size, bool) or batch_size < 1:
         raise ValueError("batch_size must be a positive integer")
     path = Path(db_path)
@@ -62,6 +66,11 @@ def reembed_db(
     db.enable_load_extension(True)
     sqlite_vec.load(db)
     db.enable_load_extension(False)
+
+    if dry_run:
+        count = db.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+        db.close()
+        return {"entries": count, "dim": new_dim, "backup": None, "dry_run": True}
 
     backup_path: Path | None = None
     try:
@@ -166,6 +175,11 @@ def main(argv=None) -> None:
     p.add_argument(
         "--no-backup", action="store_true", help="Skip creating a .bak snapshot first"
     )
+    p.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Report what would happen without embedding, backing up, or modifying the database",
+    )
     args = p.parse_args(argv)
 
     client = EmbedderClient(args.embed_url, model=args.embed_model, timeout=60.0)
@@ -175,12 +189,16 @@ def main(argv=None) -> None:
             client.embed,
             batch_size=args.batch_size,
             backup=not args.no_backup,
+            dry_run=args.dry_run,
         )
     except (EmbedderError, FileNotFoundError, EmbeddingDimensionError, ValueError) as e:
         raise SystemExit(f"reembed failed: {e}")
 
     bak = f", backup={result['backup']}" if result["backup"] else ""
-    print(f"re-embedded {result['entries']} entries at {result['dim']} dims{bak}")
+    if result.get("dry_run"):
+        print(f"dry run: would re-embed {result['entries']} entries at {result['dim']} dims")
+    else:
+        print(f"re-embedded {result['entries']} entries at {result['dim']} dims{bak}")
 
 
 if __name__ == "__main__":

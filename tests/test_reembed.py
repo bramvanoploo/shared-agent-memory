@@ -183,3 +183,28 @@ def test_reembed_migrates_legacy_v1_schema(tmp_path):
         assert hits[0]["project"] == "demo-app"
     finally:
         s.close()
+
+
+def test_reembed_dry_run_makes_no_changes(tmp_path):
+    db_path = tmp_path / "dry.db"
+    s = Store(db_path, lambda t: [0.25] * 4, dim=4)
+    s.remember("Dry run entry.")
+    s.close()
+
+    res = reembed.reembed_db(
+        db_path, lambda texts: [[0.5] * 8 for _ in texts], dry_run=True
+    )
+    assert res["dry_run"] is True
+    assert res["entries"] == 1
+    assert res["dim"] == 8
+    assert res["backup"] is None
+
+    from pathlib import Path
+
+    assert list(Path(db_path).parent.glob("*.bak.*")) == []
+
+    s2 = Store(db_path, lambda t: [0.25] * 4, dim=4)
+    try:
+        assert [h["claim"] for h in s2.recall("Dry run")] == ["Dry run entry."]
+    finally:
+        s2.close()
