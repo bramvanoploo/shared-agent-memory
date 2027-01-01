@@ -38,3 +38,48 @@ def test_forget_keeps_predecessor_superseded_with_other_successor(store):
         (base["id"],),
     ).fetchone()[0]
     assert base_status == "active", "every successor gone: predecessor goes active"
+
+
+def test_forget_does_not_reactivate_duplicate_active_predecessor(store):
+    old = store.remember("Duplicate claim.")
+    new = store.revise(old["id"], claim="Replacement claim.", rationale="r")
+    other = store.remember("Duplicate claim.")
+    assert other["id"] not in (old["id"], new["id"])
+
+    assert store.forget(new["id"]) is True
+
+    assert store.db.execute(
+        "SELECT 1 FROM entries WHERE id=?", (new["id"],)
+    ).fetchone() is None
+    assert store.db.execute(
+        "SELECT 1 FROM fts_entries WHERE rowid=?", (new["id"],)
+    ).fetchone() is None
+    assert store.db.execute(
+        "SELECT 1 FROM vec_entries WHERE entry_id=?", (new["id"],)
+    ).fetchone() is None
+    old_status = store.db.execute(
+        "SELECT status FROM entries WHERE id=?", (old["id"],)
+    ).fetchone()[0]
+    assert old_status == "superseded"
+    other_status = store.db.execute(
+        "SELECT status FROM entries WHERE id=?", (other["id"],)
+    ).fetchone()[0]
+    assert other_status == "active"
+
+
+def test_forget_refreshes_restored_predecessor_mirror(tmp_path):
+    from memstore.store import Store
+
+    mir = tmp_path / "mirror"
+    s = Store(tmp_path / "m.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
+    try:
+        old = s.remember("Restored mirror claim.")
+        new = s.revise(old["id"], claim="Successor mirror claim.", rationale="r")
+        assert s.forget(new["id"]) is True
+
+        path = mir / "memory-md" / "decision" / "restored-mirror-claim.md"
+        text = path.read_text()
+        assert "— active" in text.splitlines()[0]
+        assert "— superseded" not in text
+    finally:
+        s.close()

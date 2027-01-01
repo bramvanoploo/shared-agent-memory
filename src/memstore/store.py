@@ -1040,11 +1040,15 @@ class Store:
                 ).fetchall()
             with self.db:
                 pre = self.db.execute(
-                    "SELECT supersedes_id FROM entries WHERE id = ?", (entry_id,)
+                    "SELECT e.supersedes_id, p.status, p.content_hash, p.project,"
+                    " p.kind, p.claim"
+                    " FROM entries e LEFT JOIN entries p ON p.id = e.supersedes_id"
+                    " WHERE e.id = ?",
+                    (entry_id,),
                 ).fetchone()
                 if pre is None:
                     return False
-                pred_id = pre[0]
+                pred_id, pred_status, pred_hash, pred_project, pred_kind, pred_claim = pre
                 cur = self.db.execute("DELETE FROM entries WHERE id = ?", (entry_id,))
                 if cur.rowcount == 0:
                     return False
@@ -1053,26 +1057,32 @@ class Store:
                     "DELETE FROM vec_entries WHERE entry_id = ?", (entry_id,)
                 )
                 # FK ON DELETE SET NULL nulls successors' supersedes_id
+                restored = None
                 if pred_id is not None:
                     remaining = self.db.execute(
                         "SELECT 1 FROM entries WHERE supersedes_id = ?", (pred_id,)
                     ).fetchone()
-                    if remaining is None:
-                        pred_status = self.db.execute(
-                            "SELECT status FROM entries WHERE id = ?", (pred_id,)
+                    if remaining is None and pred_status == "superseded":
+                        duplicate = self.db.execute(
+                            "SELECT 1 FROM entries WHERE status = 'active'"
+                            " AND content_hash = ? AND COALESCE(project, '') = COALESCE(?, '')",
+                            (pred_hash, pred_project),
                         ).fetchone()
-                        if pred_status is not None and pred_status[0] == "superseded":
+                        if duplicate is None:
                             self.db.execute(
                                 "UPDATE entries SET status = 'active', updated_at = ? WHERE id = ?",
                                 (_now(), pred_id),
                             )
                             self._sync_vec_status(pred_id, "active")
+                            restored = (pred_id, pred_kind, pred_claim, pred_project)
             if target_row is not None:
                 old_key = _mirror_key(target_row[0], target_row[1], target_row[2], target_row[3])
                 self._mirror_index_remove(old_key, entry_id)
                 targets = {old_key} | {
                     _mirror_key(r[0], r[1], r[2], r[3]) for r in child_rows
                 }
+                if restored is not None:
+                    targets.add(_mirror_key(*restored))
         self._mirror_targets(targets)
         return True
 
