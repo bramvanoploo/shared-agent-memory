@@ -424,9 +424,21 @@ class Store:
                     updated_at TEXT NOT NULL
                 )"""
             )
+            _ensure_provenance_columns(self.db)
+            duplicates = self.db.execute(
+                "SELECT GROUP_CONCAT(id) FROM entries WHERE status = 'active'"
+                " GROUP BY content_hash, COALESCE(project, '') HAVING COUNT(*) > 1 LIMIT 5"
+            ).fetchall()
+            if duplicates:
+                ids = sorted({int(i) for (joined,) in duplicates for i in joined.split(",")})
+                raise RuntimeError(
+                    "duplicate active entries share content_hash and project"
+                    f" (example ids: {', '.join(map(str, ids[:5]))})"
+                )
             self.db.execute(
-                "CREATE INDEX IF NOT EXISTS idx_entries_content_hash ON entries(content_hash)"
+                "CREATE UNIQUE INDEX IF NOT EXISTS idx_entries_active_content_hash ON entries(content_hash, COALESCE(project, '')) WHERE status='active'"
             )
+            self.db.execute("DROP INDEX IF EXISTS idx_entries_content_hash")
             self.db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_entries_supersedes_id ON entries(supersedes_id)"
             )
@@ -434,7 +446,6 @@ class Store:
                 "CREATE INDEX IF NOT EXISTS idx_entries_status_created "
                 "ON entries(status, created_at DESC, id DESC)"
             )
-            _ensure_provenance_columns(self.db)
             self._ensure_fts_table()
             self._ensure_vec_table()
             if version < SCHEMA_VERSION:
@@ -783,6 +794,12 @@ class Store:
         vec,
     ) -> dict:
         now = _now()
+        if supersedes_id is not None:
+            self.db.execute(
+                "UPDATE entries SET status = 'superseded', updated_at = ? WHERE id = ?",
+                (now, supersedes_id),
+            )
+            self._sync_vec_status(supersedes_id, "superseded")
         cur = self.db.execute(
             "INSERT INTO entries(kind, claim, rationale, status, supersedes_id,"
             " tags, source_agent, source_session, source_ref,"
@@ -817,12 +834,6 @@ class Store:
             "INSERT INTO vec_entries(entry_id, embedding, status) VALUES (?,?,?)",
             (entry_id, _pack_vec(vec), "active"),
         )
-        if supersedes_id is not None:
-            self.db.execute(
-                "UPDATE entries SET status = 'superseded', updated_at = ? WHERE id = ?",
-                (now, supersedes_id),
-            )
-            self._sync_vec_status(supersedes_id, "superseded")
         return {"id": entry_id, "status": "active", "deduplicated": False}
 
     def _sync_vec_status(self, entry_id: int, status: str) -> None:
@@ -1028,6 +1039,16 @@ class Store:
                     "SELECT id, kind, claim, project FROM entries WHERE supersedes_id = ?", (entry_id,)
                 ).fetchall()
             with self.db:
+                pre = self.db.execute(
+                    "SELECT e.supersedes_id, p.status, p.content_hash, p.project,"
+                    " p.kind, p.claim"
+                    " FROM entries e LEFT JOIN entries p ON p.id = e.supersedes_id"
+                    " WHERE e.id = ?",
+                    (entry_id,),
+                ).fetchone()
+                if pre is None:
+                    return False
+                pred_id, pred_status, pred_hash, pred_project, pred_kind, pred_claim = pre
                 cur = self.db.execute("DELETE FROM entries WHERE id = ?", (entry_id,))
                 if cur.rowcount == 0:
                     return False
@@ -1036,12 +1057,32 @@ class Store:
                     "DELETE FROM vec_entries WHERE entry_id = ?", (entry_id,)
                 )
                 # FK ON DELETE SET NULL nulls successors' supersedes_id
+                restored = None
+                if pred_id is not None:
+                    remaining = self.db.execute(
+                        "SELECT 1 FROM entries WHERE supersedes_id = ?", (pred_id,)
+                    ).fetchone()
+                    if remaining is None and pred_status == "superseded":
+                        duplicate = self.db.execute(
+                            "SELECT 1 FROM entries WHERE status = 'active'"
+                            " AND content_hash = ? AND COALESCE(project, '') = COALESCE(?, '')",
+                            (pred_hash, pred_project),
+                        ).fetchone()
+                        if duplicate is None:
+                            self.db.execute(
+                                "UPDATE entries SET status = 'active', updated_at = ? WHERE id = ?",
+                                (_now(), pred_id),
+                            )
+                            self._sync_vec_status(pred_id, "active")
+                            restored = (pred_id, pred_kind, pred_claim, pred_project)
             if target_row is not None:
                 old_key = _mirror_key(target_row[0], target_row[1], target_row[2], target_row[3])
                 self._mirror_index_remove(old_key, entry_id)
                 targets = {old_key} | {
                     _mirror_key(r[0], r[1], r[2], r[3]) for r in child_rows
                 }
+                if restored is not None:
+                    targets.add(_mirror_key(*restored))
         self._mirror_targets(targets)
         return True
 
@@ -1178,40 +1219,32 @@ class Store:
             entry = _row_to_entry(row)
             if not include_chain:
                 return entry
-            seen: dict[int, dict] = {entry["id"]: dict(entry)}
-            cur = entry
-            while cur["supersedes_id"] is not None and cur["supersedes_id"] not in seen:
-                prev_row = self.db.execute(
-                    f"SELECT {_ENTRY_COLS} FROM entries WHERE id = ?",
-                    (cur["supersedes_id"],),
-                ).fetchone()
-                if prev_row is None:
-                    break
-                prev_entry = _row_to_entry(prev_row)
-                seen[prev_entry["id"]] = prev_entry
-                cur = prev_entry
-            queue = list(seen.keys())
-            head = 0
-            while head < len(queue):
-                pid = queue[head]
-                head += 1
-                child_rows = self.db.execute(
-                    f"SELECT {_ENTRY_COLS} FROM entries WHERE supersedes_id = ? ORDER BY id",
-                    (pid,),
-                ).fetchall()
-                for child_row in child_rows:
-                    if child_row[0] not in seen:
-                        child = _row_to_entry(child_row)
-                        seen[child["id"]] = child
-                        queue.append(child["id"])
-            entry["chain"] = sorted(seen.values(), key=lambda e: e["id"])
+            rows = self.db.execute(
+                f"""
+                WITH RECURSIVE ancestors(id) AS (
+                    SELECT id FROM entries WHERE id = ?
+                    UNION
+                    SELECT e.supersedes_id FROM entries e JOIN ancestors a ON e.id = a.id
+                    WHERE e.supersedes_id IS NOT NULL
+                ),
+                descendants(id) AS (
+                    SELECT id FROM ancestors
+                    UNION
+                    SELECT e.id FROM entries e JOIN descendants d ON e.supersedes_id = d.id
+                )
+                SELECT {_ENTRY_COLS} FROM entries WHERE id IN (SELECT id FROM descendants)
+                ORDER BY id
+                """,
+                (entry["id"],),
+            ).fetchall()
+            entry["chain"] = [_row_to_entry(r) for r in rows]
             return entry
 
     def list_entries(
         self,
         *,
         limit: int = 20,
-        offset: int = 0,
+        cursor: tuple[str, int] | None = None,
         kind: str | None = None,
         tags=None,
         since=None,
@@ -1223,8 +1256,19 @@ class Store:
     ) -> list[dict]:
         if not isinstance(limit, int) or isinstance(limit, bool):
             raise ValueError("limit must be an integer")
-        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
-            raise ValueError("offset must be a non-negative integer")
+        if cursor is not None:
+            if (
+                not isinstance(cursor, tuple)
+                or len(cursor) != 2
+                or not isinstance(cursor[0], str)
+                or not isinstance(cursor[1], int)
+                or isinstance(cursor[1], bool)
+            ):
+                raise ValueError("cursor must be a (created_at, id) tuple")
+            try:
+                datetime.fromisoformat(cursor[0])
+            except (TypeError, ValueError):
+                raise ValueError(f"cursor created_at must be an ISO-8601 datetime (got {cursor[0]!r})")
         limit = max(1, min(100, limit))
         _validate_text(kind, "kind", MAX_KIND_CHARS, required=kind is not None)
         _validate_text(
@@ -1275,11 +1319,15 @@ class Store:
                 f"EXISTS (SELECT 1 FROM json_each(tags) WHERE value IN ({tag_ph}))"
             )
             params.extend(normalized_tags)
+        if cursor is not None:
+            # Keyset cursor: rows strictly older than the last row of the previous page.
+            clauses.append("(created_at < ? OR (created_at = ? AND id < ?))")
+            params.extend([cursor[0], cursor[0], cursor[1]])
         sql = f"SELECT {_ENTRY_COLS} FROM entries"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?"
-        params.extend([limit, offset])
+        sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
+        params.append(limit)
         with self._lock:
             rows = self.db.execute(sql, params).fetchall()
             return [_row_to_entry(r) for r in rows]
@@ -1353,47 +1401,48 @@ class Store:
                 " source_agent, source_host, source_os, source_os_version, project,"
                 " created_at FROM entries ORDER BY id"
             ).fetchall()
-            lines = ["# Memory export", ""]
             by_kind: dict[str, list] = {}
             for row in rows:
                 by_kind.setdefault(row[1], []).append(row)
-            for kind in sorted(by_kind):
-                lines.append(f"## {kind}")
-                lines.append("")
-                for (
-                    entry_id,
-                    _kind,
-                    claim,
-                    rationale,
-                    status,
-                    supersedes_id,
-                    tags_json,
-                    source_agent,
-                    source_host,
-                    source_os,
-                    source_os_version,
-                    project,
-                    created_at,
-                ) in by_kind[kind]:
-                    chain = f" — supersedes #{supersedes_id}" if supersedes_id else ""
-                    lines.append(
-                        f"- [#{entry_id}] ({status}, {created_at[:10]}, {source_agent or 'unknown'})"
-                        f" {claim}{chain}"
-                    )
-                    if rationale:
-                        lines.append(f"  - rationale: {rationale}")
-                    if project:
-                        lines.append(f"  - project: {project}")
-                    tags = json.loads(tags_json)
-                    if tags:
-                        lines.append(f"  - tags: {', '.join(tags)}")
-                    if source_host:
-                        lines.append(f"  - host: {source_host}")
-                    os_label = _format_os(source_os, source_os_version)
-                    if os_label:
-                        lines.append(f"  - os: {os_label}")
-                lines.append("")
-            return "\n".join(lines)
+        # Render outside the lock: the snapshot is already in memory.
+        lines = ["# Memory export", ""]
+        for kind in sorted(by_kind):
+            lines.append(f"## {kind}")
+            lines.append("")
+            for (
+                entry_id,
+                _kind,
+                claim,
+                rationale,
+                status,
+                supersedes_id,
+                tags_json,
+                source_agent,
+                source_host,
+                source_os,
+                source_os_version,
+                project,
+                created_at,
+            ) in by_kind[kind]:
+                chain = f" — supersedes #{supersedes_id}" if supersedes_id else ""
+                lines.append(
+                    f"- [#{entry_id}] ({status}, {created_at[:10]}, {source_agent or 'unknown'})"
+                    f" {claim}{chain}"
+                )
+                if rationale:
+                    lines.append(f"  - rationale: {rationale}")
+                if project:
+                    lines.append(f"  - project: {project}")
+                tags = json.loads(tags_json)
+                if tags:
+                    lines.append(f"  - tags: {', '.join(tags)}")
+                if source_host:
+                    lines.append(f"  - host: {source_host}")
+                os_label = _format_os(source_os, source_os_version)
+                if os_label:
+                    lines.append(f"  - os: {os_label}")
+            lines.append("")
+        return "\n".join(lines)
 
     def count(self) -> int:
         with self._lock:

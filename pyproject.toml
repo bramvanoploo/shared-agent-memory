@@ -1,8 +1,11 @@
 [project]
 name = "memstore"
-version = "0.3.0"
+version = "0.3.1"
 requires-python = ">=3.12"
 dependencies = ["mcp>=2", "sqlite-vec", "uvicorn"]
+
+[project.scripts]
+sam = "memstore.cli:main"
 
 [project.urls]
 Repository = "https://github.com/bramvanoploo/shared-agent-memory"

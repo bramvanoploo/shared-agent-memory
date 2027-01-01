@@ -98,6 +98,21 @@ def test_revise_content_creates_successor(store):
     assert oldrow["status"] == "superseded"
 
 
+def test_revise_rationale_only_creates_successor(store):
+    old = store.remember("Use SQLite for memory.", rationale="single file")
+    r = store.revise(old["id"], rationale="single file, easier backups")
+    assert r["created"] is True and r["id"] != old["id"]
+    all_hits = {
+        h["id"]: h for h in store.recall("Use SQLite", include_superseded=True)
+    }
+    assert all_hits[r["id"]]["status"] == "active"
+    assert all_hits[r["id"]]["rationale"] == "single file, easier backups"
+    assert all_hits[old["id"]]["status"] == "superseded"
+    assert [h["id"] for h in store.recall("Use SQLite")] == [r["id"]]
+    dup = store.remember("use sqlite for memory.")
+    assert dup["deduplicated"] is True and dup["id"] == r["id"]
+
+
 def test_revise_status_only_in_place(store):
     old = store.remember("Rejected idea.")
     r = store.revise(old["id"], status="rejected")
@@ -441,6 +456,26 @@ def test_schema_creates_query_indexes(store):
     )
     assert "idx_entries_status_created" in list_plan
     assert "USE TEMP B-TREE" not in list_plan
+
+
+def test_active_content_hash_index_is_unique_per_project(store):
+    import sqlite3
+
+    def _insert(project):
+        with store.db:
+            store.db.execute(
+                "INSERT INTO entries(kind, claim, status, tags, content_hash, project,"
+                " created_at, updated_at) VALUES ('decision', 'dup claim.', 'active', '[]',"
+                " 'dup-hash', ?, '2026-01-01T00:00:00+00:00', '2026-01-01T00:00:00+00:00')",
+                (project,),
+            )
+
+    _insert(None)
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert(None)
+    _insert("app-a")
+    with pytest.raises(sqlite3.IntegrityError):
+        _insert("app-a")
 
 
 def test_mirror_index_stays_empty_when_mirror_disabled(store):
@@ -976,17 +1011,36 @@ def test_list_entries_filters_and_pagination(tmp_path):
         calls.clear()
         # Active newest-first (e3 then e2; e1 is superseded).
         assert [e["id"] for e in s.list_entries()] == [e3["id"], e2["id"]]
-        assert [e["id"] for e in s.list_entries(limit=1, offset=1)] == [e2["id"]]
+        page1 = s.list_entries(limit=1)
+        assert [e["id"] for e in page1] == [e3["id"]]
+        page2 = s.list_entries(
+            limit=1, cursor=(page1[-1]["created_at"], page1[-1]["id"])
+        )
+        assert [e["id"] for e in page2] == [e2["id"]]
         assert [e["id"] for e in s.list_entries(kind="decision", source_agent="pi")] == [e3["id"]]
         assert [e["id"] for e in s.list_entries(tags=["b"])] == [e2["id"]]
         assert [e["id"] for e in s.list_entries(since="2026-01-01")] == [e3["id"]]
         assert [e["id"] for e in s.list_entries(status="superseded")] == [e1["id"]]
         assert len(s.list_entries(status="all")) == 3
         assert calls == []  # zero embedder calls
+        # Same-timestamp tie: the keyset cursor must not skip or repeat a row.
+        s.db.execute(
+            "UPDATE entries SET created_at = '2026-06-01T00:00:00+00:00' WHERE id IN (?, ?)",
+            (e2["id"], e3["id"]),
+        )
+        s.db.commit()
+        tie_page1 = s.list_entries(limit=1)
+        assert [e["id"] for e in tie_page1] == [e3["id"]]
+        tie_page2 = s.list_entries(
+            limit=1, cursor=(tie_page1[-1]["created_at"], tie_page1[-1]["id"])
+        )
+        assert [e["id"] for e in tie_page2] == [e2["id"]]
         with pytest.raises(ValueError):
             s.list_entries(status="bogus")
         with pytest.raises(ValueError):
-            s.list_entries(offset=-1)
+            s.list_entries(cursor=("not-a-timestamp", 1))
+        with pytest.raises(ValueError):
+            s.list_entries(cursor=("2026-01-01T00:00:00+00:00", "not-an-id"))
     finally:
         s.close()
 
@@ -1398,5 +1452,68 @@ def test_v3_migration_backfills_project_and_renames_mirrors(tmp_path):
         assert not old_md.exists()
         assert (mir / "memory-md" / "decision" / "shared-agent-memory_legacy-decision.md").exists()
         assert (mir / "memory-md" / "decision" / "global-note.md").exists()
+    finally:
+        s.close()
+
+
+def test_legacy_duplicate_active_entries_fail_startup(tmp_path):
+    import sqlite3
+
+    from memstore.store import Store
+
+    path = tmp_path / "legacy_dup.db"
+    db = sqlite3.connect(str(path))
+    db.execute(
+        "CREATE TABLE entries (id INTEGER PRIMARY KEY, kind TEXT NOT NULL,"
+        " claim TEXT NOT NULL, rationale TEXT, status TEXT NOT NULL DEFAULT 'active',"
+        " supersedes_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,"
+        " tags TEXT NOT NULL DEFAULT '[]', source_agent TEXT, source_session TEXT,"
+        " source_ref TEXT, content_hash TEXT NOT NULL, created_at TEXT NOT NULL,"
+        " updated_at TEXT NOT NULL)"
+    )
+    for entry_id in (11, 22):
+        db.execute(
+            "INSERT INTO entries VALUES (?, 'decision', 'Duplicate claim.', NULL, 'active',"
+            " NULL, '[]', 'pi', NULL, NULL, 'dup-hash', '2026-01-01T00:00:00+00:00',"
+            " '2026-01-01T00:00:00+00:00')",
+            (entry_id,),
+        )
+    db.commit()
+    db.close()
+
+    with pytest.raises(RuntimeError, match="duplicate active") as exc:
+        Store(path, lambda t: [0.1] * 8, dim=8)
+    assert "11" in str(exc.value) and "22" in str(exc.value)
+
+
+def test_old_content_hash_index_removed(tmp_path):
+    import sqlite3
+
+    from memstore.store import Store
+
+    path = tmp_path / "legacy_idx.db"
+    db = sqlite3.connect(str(path))
+    db.execute(
+        "CREATE TABLE entries (id INTEGER PRIMARY KEY, kind TEXT NOT NULL,"
+        " claim TEXT NOT NULL, rationale TEXT, status TEXT NOT NULL DEFAULT 'active',"
+        " supersedes_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,"
+        " tags TEXT NOT NULL DEFAULT '[]', source_agent TEXT, source_session TEXT,"
+        " source_ref TEXT, content_hash TEXT NOT NULL, created_at TEXT NOT NULL,"
+        " updated_at TEXT NOT NULL)"
+    )
+    db.execute("CREATE INDEX idx_entries_content_hash ON entries(content_hash)")
+    db.commit()
+    db.close()
+
+    s = Store(path, lambda t: [0.1] * 8, dim=8)
+    try:
+        indexes = {
+            row[0]
+            for row in s.db.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            ).fetchall()
+        }
+        assert "idx_entries_content_hash" not in indexes
+        assert "idx_entries_active_content_hash" in indexes
     finally:
         s.close()

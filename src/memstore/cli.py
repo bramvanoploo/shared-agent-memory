@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""mem — thin CLI for the shared agent memory service. Stdlib only (no deps).
+"""sam — thin CLI for the shared agent memory service. Stdlib only (no deps).
 
 Env MEMORY_URL (default http://127.0.0.1:8787) and MEMORY_API_KEY (bearer
 token, when the service requires one). Exit 0 on success,
@@ -88,7 +88,7 @@ def _format_os(source_os, source_os_version):
 
 
 def fail(msg):
-    print("mem: " + " ".join(str(msg).split()), file=sys.stderr)
+    print("sam: " + " ".join(str(msg).split()), file=sys.stderr)
     sys.exit(1)
 
 
@@ -134,7 +134,7 @@ def tags(value):
 
 
 def main():
-    p = argparse.ArgumentParser(prog="mem", description="Shared agent memory CLI")
+    p = argparse.ArgumentParser(prog="sam", description="Shared agent memory CLI")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("remember", help="record a decision/conclusion")
@@ -183,7 +183,7 @@ def main():
 
     sp = sub.add_parser("list", help="browse entries without calling the embedder")
     sp.add_argument("--limit", type=int, default=20)
-    sp.add_argument("--offset", type=int, default=0)
+    sp.add_argument("--cursor", help="opaque pagination cursor from a previous page: created_at|id")
     sp.add_argument("--kind")
     sp.add_argument("--tags")
     sp.add_argument("--since")
@@ -310,11 +310,20 @@ def main():
                     )
                 )
     elif args.cmd == "list":
+        cursor = None
+        if args.cursor:
+            created_at, sep, raw_id = args.cursor.rpartition("|")
+            if not sep or not created_at:
+                fail("--cursor must look like created_at|id (e.g. 2026-01-01T00:00:00+00:00|42)")
+            try:
+                cursor = {"created_at": created_at, "id": int(raw_id)}
+            except ValueError:
+                fail("--cursor id must be an integer")
         r = post(
             "/api/list",
             {
                 "limit": args.limit,
-                "offset": args.offset,
+                "cursor": cursor,
                 "kind": args.kind,
                 "tags": tags(args.tags),
                 "since": args.since,
@@ -331,6 +340,9 @@ def main():
                     h["id"], h["status"], h["created_at"][:10], h["source_agent"] or "unknown", h["claim"]
                 )
             )
+        if r.get("next_cursor"):
+            nxt = r["next_cursor"]
+            print("next cursor: {}|{}".format(nxt["created_at"], nxt["id"]))
     elif args.cmd == "stats":
         try:
             s = json.loads(request("GET", "/api/stats"))

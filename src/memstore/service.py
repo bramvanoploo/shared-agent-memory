@@ -134,6 +134,28 @@ class _ApiKey:
         await self.app(scope, receive, send)
 
 
+def _cursor_tuple(cursor):
+    """Validate a cursor dict and return the (created_at, id) tuple for the store."""
+    if cursor is None:
+        return None
+    if not isinstance(cursor, dict):
+        raise ValueError("cursor must be an object with created_at and id")
+    created_at, entry_id = cursor.get("created_at"), cursor.get("id")
+    if not isinstance(created_at, str) or not isinstance(entry_id, int) or isinstance(entry_id, bool):
+        raise ValueError("cursor must have a created_at string and an integer id")
+    return (created_at, entry_id)
+
+
+def _list_with_cursor(store, limit, cursor, **kwargs):
+    cursor = _cursor_tuple(cursor)
+    effective_limit = max(1, min(100, limit))
+    rows = store.list_entries(limit=effective_limit, cursor=cursor, **kwargs)
+    next_cursor = None
+    if len(rows) == effective_limit:
+        next_cursor = {"created_at": rows[-1]["created_at"], "id": rows[-1]["id"]}
+    return {"results": rows, "next_cursor": next_cursor}
+
+
 async def _call(fn, /, *args, **kwargs):
     """Run a store call off the event loop; map expected failures to ToolError
     so agents get actionable messages (the SDK genericizes unexpected ones)."""
@@ -328,7 +350,7 @@ def build_mcp(server: MCPServer, store: Store) -> None:
     @server.tool(name="list")
     async def list_entries(
         limit: int = 20,
-        offset: int = 0,
+        cursor: dict | None = None,
         kind: str | None = None,
         tags: list[str] | None = None,
         since: str | None = None,
@@ -340,22 +362,22 @@ def build_mcp(server: MCPServer, store: Store) -> None:
     ) -> dict:
         """Browse memory entries without a search query (newest first, no embedder
         call). Filter by kind, project, tags, since (ISO-8601), source_agent,
-        source_host, source_os, or status ('active', 'superseded', 'rejected', or 'all')."""
-        return {
-            "results": await _call(
-                store.list_entries,
-                limit=limit,
-                offset=offset,
-                kind=kind,
-                tags=tags,
-                since=since,
-                source_agent=source_agent,
-                source_host=source_host,
-                source_os=source_os,
-                project=project,
-                status=status,
-            )
-        }
+        source_host, source_os, or status ('active', 'superseded', 'rejected', or 'all').
+        Pass the `next_cursor` dict from a previous page as `cursor` to fetch the next page."""
+        return await _call(
+            _list_with_cursor,
+            store,
+            limit=limit,
+            cursor=cursor,
+            kind=kind,
+            tags=tags,
+            since=since,
+            source_agent=source_agent,
+            source_host=source_host,
+            source_os=source_os,
+            project=project,
+            status=status,
+        )
 
     @server.tool()
     async def forget(id: int) -> dict:
@@ -606,16 +628,14 @@ def create_app(
             limit = body.get("limit", 20)
             if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
                 raise _BadRequest("limit must be an integer between 1 and 100")
-            offset = body.get("offset", 0)
-            if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
-                raise _BadRequest("offset must be a non-negative integer")
             status = body.get("status", "active")
             if status is not None and not isinstance(status, str):
                 raise _BadRequest("status must be a string")
-            results = await run_in_threadpool(
-                store.list_entries,
+            payload = await run_in_threadpool(
+                _list_with_cursor,
+                store,
                 limit=limit,
-                offset=offset,
+                cursor=body.get("cursor"),
                 kind=_opt_str(body, "kind"),
                 tags=_opt_tags(body, "tags"),
                 since=_opt_str(body, "since"),
@@ -631,7 +651,7 @@ def create_app(
             return _bad(str(e))
         except Exception:  # noqa: BLE001
             return JSONResponse({"error": "internal"}, status_code=500)
-        return JSONResponse({"results": results})
+        return JSONResponse(payload)
 
     async def api_stats(request: Request) -> Response:
         try:
