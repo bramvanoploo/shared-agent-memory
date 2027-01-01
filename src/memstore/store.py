@@ -794,6 +794,12 @@ class Store:
         vec,
     ) -> dict:
         now = _now()
+        if supersedes_id is not None:
+            self.db.execute(
+                "UPDATE entries SET status = 'superseded', updated_at = ? WHERE id = ?",
+                (now, supersedes_id),
+            )
+            self._sync_vec_status(supersedes_id, "superseded")
         cur = self.db.execute(
             "INSERT INTO entries(kind, claim, rationale, status, supersedes_id,"
             " tags, source_agent, source_session, source_ref,"
@@ -828,12 +834,6 @@ class Store:
             "INSERT INTO vec_entries(entry_id, embedding, status) VALUES (?,?,?)",
             (entry_id, _pack_vec(vec), "active"),
         )
-        if supersedes_id is not None:
-            self.db.execute(
-                "UPDATE entries SET status = 'superseded', updated_at = ? WHERE id = ?",
-                (now, supersedes_id),
-            )
-            self._sync_vec_status(supersedes_id, "superseded")
         return {"id": entry_id, "status": "active", "deduplicated": False}
 
     def _sync_vec_status(self, entry_id: int, status: str) -> None:

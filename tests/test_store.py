@@ -98,6 +98,21 @@ def test_revise_content_creates_successor(store):
     assert oldrow["status"] == "superseded"
 
 
+def test_revise_rationale_only_creates_successor(store):
+    old = store.remember("Use SQLite for memory.", rationale="single file")
+    r = store.revise(old["id"], rationale="single file, easier backups")
+    assert r["created"] is True and r["id"] != old["id"]
+    all_hits = {
+        h["id"]: h for h in store.recall("Use SQLite", include_superseded=True)
+    }
+    assert all_hits[r["id"]]["status"] == "active"
+    assert all_hits[r["id"]]["rationale"] == "single file, easier backups"
+    assert all_hits[old["id"]]["status"] == "superseded"
+    assert [h["id"] for h in store.recall("Use SQLite")] == [r["id"]]
+    dup = store.remember("use sqlite for memory.")
+    assert dup["deduplicated"] is True and dup["id"] == r["id"]
+
+
 def test_revise_status_only_in_place(store):
     old = store.remember("Rejected idea.")
     r = store.revise(old["id"], status="rejected")
