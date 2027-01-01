@@ -1439,3 +1439,66 @@ def test_v3_migration_backfills_project_and_renames_mirrors(tmp_path):
         assert (mir / "memory-md" / "decision" / "global-note.md").exists()
     finally:
         s.close()
+
+
+def test_legacy_duplicate_active_entries_fail_startup(tmp_path):
+    import sqlite3
+
+    from memstore.store import Store
+
+    path = tmp_path / "legacy_dup.db"
+    db = sqlite3.connect(str(path))
+    db.execute(
+        "CREATE TABLE entries (id INTEGER PRIMARY KEY, kind TEXT NOT NULL,"
+        " claim TEXT NOT NULL, rationale TEXT, status TEXT NOT NULL DEFAULT 'active',"
+        " supersedes_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,"
+        " tags TEXT NOT NULL DEFAULT '[]', source_agent TEXT, source_session TEXT,"
+        " source_ref TEXT, content_hash TEXT NOT NULL, created_at TEXT NOT NULL,"
+        " updated_at TEXT NOT NULL)"
+    )
+    for entry_id in (11, 22):
+        db.execute(
+            "INSERT INTO entries VALUES (?, 'decision', 'Duplicate claim.', NULL, 'active',"
+            " NULL, '[]', 'pi', NULL, NULL, 'dup-hash', '2026-01-01T00:00:00+00:00',"
+            " '2026-01-01T00:00:00+00:00')",
+            (entry_id,),
+        )
+    db.commit()
+    db.close()
+
+    with pytest.raises(RuntimeError, match="duplicate active") as exc:
+        Store(path, lambda t: [0.1] * 8, dim=8)
+    assert "11" in str(exc.value) and "22" in str(exc.value)
+
+
+def test_old_content_hash_index_removed(tmp_path):
+    import sqlite3
+
+    from memstore.store import Store
+
+    path = tmp_path / "legacy_idx.db"
+    db = sqlite3.connect(str(path))
+    db.execute(
+        "CREATE TABLE entries (id INTEGER PRIMARY KEY, kind TEXT NOT NULL,"
+        " claim TEXT NOT NULL, rationale TEXT, status TEXT NOT NULL DEFAULT 'active',"
+        " supersedes_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,"
+        " tags TEXT NOT NULL DEFAULT '[]', source_agent TEXT, source_session TEXT,"
+        " source_ref TEXT, content_hash TEXT NOT NULL, created_at TEXT NOT NULL,"
+        " updated_at TEXT NOT NULL)"
+    )
+    db.execute("CREATE INDEX idx_entries_content_hash ON entries(content_hash)")
+    db.commit()
+    db.close()
+
+    s = Store(path, lambda t: [0.1] * 8, dim=8)
+    try:
+        indexes = {
+            row[0]
+            for row in s.db.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'index'"
+            ).fetchall()
+        }
+        assert "idx_entries_content_hash" not in indexes
+        assert "idx_entries_active_content_hash" in indexes
+    finally:
+        s.close()

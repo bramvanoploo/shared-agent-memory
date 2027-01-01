@@ -425,9 +425,20 @@ class Store:
                 )"""
             )
             _ensure_provenance_columns(self.db)
+            duplicates = self.db.execute(
+                "SELECT GROUP_CONCAT(id) FROM entries WHERE status = 'active'"
+                " GROUP BY content_hash, COALESCE(project, '') HAVING COUNT(*) > 1 LIMIT 5"
+            ).fetchall()
+            if duplicates:
+                ids = sorted({int(i) for (joined,) in duplicates for i in joined.split(",")})
+                raise RuntimeError(
+                    "duplicate active entries share content_hash and project"
+                    f" (example ids: {', '.join(map(str, ids[:5]))})"
+                )
             self.db.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_entries_active_content_hash ON entries(content_hash, COALESCE(project, '')) WHERE status='active'"
             )
+            self.db.execute("DROP INDEX IF EXISTS idx_entries_content_hash")
             self.db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_entries_supersedes_id ON entries(supersedes_id)"
             )
