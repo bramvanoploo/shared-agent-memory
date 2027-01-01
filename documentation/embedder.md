@@ -111,5 +111,9 @@ Defaults for `--db`, `--embed-url`, and `--embed-model` come from the same
    ensures `fts_entries` indexes `(claim, rationale)`, and updates the schema
    version.
 
+Use `--dry-run` to probe the new dimension and report how many entries would be
+re-embedded without embedding entry texts, taking a backup, or writing to the
+database.
+
 After it completes, update `EMBED_MODEL` and `EMBED_DIM` and start the service
 again.
