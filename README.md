@@ -278,7 +278,7 @@ set `EMBED_URL` to it, dropping the `memory-embed` service — see
 
 ```bash
 uv sync
-uv run pytest        # 129 tests
+uv run pytest        # 138 tests
 ```
 
 ## License
