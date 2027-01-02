@@ -1,12 +1,4 @@
 const THEME_OVERRIDE_KEY = 'sam-theme-override';
-const BOOTSTRAP_KEY = 'sam-theme-bootstrap';
-
-const LIGHT_BACKGROUND = '#f4f4f5';
-const DARK_BACKGROUND = '#0b0e12';
-const LIGHT_FOREGROUND = '#18181b';
-const DARK_FOREGROUND = '#f4f4f5';
-const LIGHT_PRIMARY = '#2563eb';
-const DARK_PRIMARY = '#3b82f6';
 
 export type ThemeOverride = 'system' | 'light' | 'dark';
 
@@ -95,33 +87,9 @@ class ThemeStore {
     this.apply();
   }
 
-  private persistBootstrap(isDark: boolean) {
-    try {
-      localStorage.setItem(
-        BOOTSTRAP_KEY,
-        JSON.stringify({
-          dark: isDark,
-          bg: isDark ? DARK_BACKGROUND : LIGHT_BACKGROUND,
-          fg: isDark ? DARK_FOREGROUND : LIGHT_FOREGROUND,
-          primary: isDark ? DARK_PRIMARY : LIGHT_PRIMARY,
-        }),
-      );
-    } catch {
-      // Best-effort pre-paint cache.
-    }
-  }
-
   apply() {
     if (typeof document === 'undefined') return;
-    const root = document.documentElement;
-    // Clear any inline vars placed by theme-bootstrap.js so CSS tokens rule cleanly.
-    root.style.removeProperty('--background');
-    root.style.removeProperty('--foreground');
-    root.style.removeProperty('--primary');
-
-    const isDark = this.isDark;
-    root.classList.toggle('dark', isDark);
-    this.persistBootstrap(isDark);
+    document.documentElement.classList.toggle('dark', this.isDark);
   }
 }
 

@@ -1,18 +1,18 @@
-// Applies the last known theme before first paint so startup never flashes
-// the light default when dark mode is active. Written by themeStore.apply().
+// Applies the effective theme before first paint so startup never flashes the
+// wrong scheme. Palette colours come from app.css; only the dark class toggles.
 try {
   const root = document.documentElement;
-  const saved = JSON.parse(localStorage.getItem('sam-theme-bootstrap') || 'null');
-  const isHex = (v) => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
-
-  if (saved && typeof saved.dark === 'boolean') {
-    root.classList.toggle('dark', saved.dark);
-    if (isHex(saved.bg)) root.style.setProperty('--background', saved.bg);
-    if (isHex(saved.fg)) root.style.setProperty('--foreground', saved.fg);
-    if (isHex(saved.primary)) root.style.setProperty('--primary', saved.primary);
-  } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-    root.classList.add('dark');
+  let override = null;
+  try {
+    override = localStorage.getItem('sam-theme-override');
+  } catch {
+    // Storage unavailable: treat as system mode.
   }
+  const prefersDark =
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches;
+  const dark = override === 'dark' || (override !== 'light' && prefersDark);
+  root.classList.toggle('dark', dark);
 } catch {
-  // Corrupt or unavailable storage: keep default palette.
+  // matchMedia unavailable: keep default palette.
 }
