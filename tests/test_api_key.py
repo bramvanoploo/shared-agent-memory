@@ -46,4 +46,19 @@ def test_key_guards_every_other_route(store, monkeypatch):
     assert c.get("/api/stats").status_code == 401
     assert c.get("/api/backup").status_code == 401
     assert c.post("/api/recall", json={"query": "x"}).status_code == 401
+    assert c.get("/api/facets").status_code == 401
     assert c.get("/mcp").status_code == 401
+
+
+def test_api_key_allows_ui_shell_but_guards_facets_and_api(store, monkeypatch):
+    monkeypatch.setenv("MEMORY_API_KEY", "s3cret")
+    c = client(store)
+    # Empty static UI shell and whitelisted assets load unauthenticated.
+    for path in ("/", "/assets/app.css", "/assets/app.js", "/assets/theme-init.js", "/assets/favicon.svg"):
+        assert c.get(path).status_code == 200, path
+        assert c.head(path).status_code == 200, path
+    # Non-GET on / and all /api/* stay locked.
+    assert c.post("/", json={}).status_code == 401
+    assert c.get("/api/facets").status_code == 401
+    r = c.get("/api/facets", headers={"Authorization": "Bearer s3cret"})
+    assert r.status_code == 200 and "total" in r.json()
