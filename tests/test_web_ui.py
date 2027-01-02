@@ -255,6 +255,36 @@ def test_api_revise_clear_semantics_and_source_agent(_client):
     assert c.get(f"/api/entry/{rid2}").json()["source_agent"] == "pi"
 
 
+def test_api_revise_reject_preserves_source_agent(_client):
+    c = _client()
+    rid = c.post(
+        "/api/remember",
+        json={"claim": "Reject me.", "rationale": "original", "source_agent": "opencode"},
+    ).json()["id"]
+    r = c.post("/api/revise", json={"id": rid, "status": "rejected"})
+    assert r.status_code == 200
+    e = c.get(f"/api/entry/{rid}").json()
+    assert e["status"] == "rejected"
+    assert e["source_agent"] == "opencode"
+    assert e["rationale"] == "original"
+
+
+def test_api_revise_status_with_cleared_rationale_is_400(_client):
+    c = _client()
+    rid = c.post("/api/remember", json={"claim": "Locked rationale.", "rationale": "why"}).json()[
+        "id"
+    ]
+    for body in (
+        {"id": rid, "status": "rejected", "rationale": None},
+        {"id": rid, "status": "rejected", "rationale": "   "},
+    ):
+        r = c.post("/api/revise", json=body)
+        assert r.status_code == 400, body
+    # Status-only revise is still allowed.
+    ok = c.post("/api/revise", json={"id": rid, "status": "rejected"})
+    assert ok.status_code == 200
+
+
 def test_api_recall_offset(_client, store):
     c = _client()
     for i in range(5):

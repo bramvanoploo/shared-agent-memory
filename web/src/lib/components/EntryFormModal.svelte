@@ -331,7 +331,7 @@
               rows={3}
               aria-invalid={fieldErrors.rationale ? 'true' : undefined}
             />
-            {#if mode === 'edit'}
+            {#if mode === 'edit' && !isLockedContent}
               <p class="text-[11px] text-muted-foreground">Blank clears the rationale.</p>
             {/if}
             {#if fieldErrors.rationale}

@@ -335,7 +335,6 @@
         );
         hybridCache = res.results;
         entries = [...res.results].sort((a, b) => compareEntries(a, b, sortOption));
-        total = entries.length;
       } else {
         hybridCache = null;
         const res = await api.list(
@@ -593,7 +592,7 @@
     confirmError = null;
     try {
       if (confirmKind === 'reject') {
-        await api.revise({ id: target.id, status: 'rejected', source_agent: 'web-ui' });
+        await api.revise({ id: target.id, status: 'rejected' });
         confirmOpen = false;
         pushToast({ title: `Marked entry #${target.id} as rejected`, variant: 'warning' });
         await refreshAfterMutation(target.id);
@@ -975,7 +974,11 @@
               {:else if entries.length === 0}
                 0 results
               {:else if isHybridResults}
-                {entries.length} hybrid match{entries.length === 1 ? '' : 'es'} (semantic + keyword)
+                {#if hybridOffset > 0 || entries.length >= HYBRID_PAGE_SIZE}
+                  {hybridOffset + 1}–{hybridOffset + entries.length} hybrid match{entries.length === 1 ? '' : 'es'} (semantic + keyword)
+                {:else}
+                  {entries.length} hybrid match{entries.length === 1 ? '' : 'es'} (semantic + keyword)
+                {/if}
               {:else}
                 Showing {page * PAGE_SIZE + 1}–{page * PAGE_SIZE + entries.length} of {total}
               {/if}

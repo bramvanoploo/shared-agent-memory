@@ -84,6 +84,13 @@ test.describe('shared-agent-memory web UI (open mode)', () => {
   }) => {
     await page.goto(OPEN_URL);
     await expect(page.getByTestId('entry-list')).toBeVisible();
+    // Reject requests must not rewrite provenance (no source_agent in the body).
+    const rejectBodies: Array<{ id?: number; status?: string }> = [];
+    await page.route('**/api/revise', async (route) => {
+      const body = route.request().postDataJSON() as { id?: number; status?: string } | undefined;
+      if (body?.status === 'rejected') rejectBodies.push(body);
+      await route.continue();
+    });
 
     // Open Create modal and verify client-side validation.
     await page.getByTestId('new-memory-btn').click();
@@ -136,9 +143,13 @@ test.describe('shared-agent-memory web UI (open mode)', () => {
     await expect(page.getByTestId('confirm-modal')).toBeVisible();
     await page.getByTestId('confirm-action-btn').click();
     await expect(page.getByTestId('detail-panel')).toContainText('rejected');
+    // Reject must be a status-only revise: no source_agent rewrite.
+    expect(rejectBodies).toEqual([{ id: expect.any(Number), status: 'rejected' }]);
     await page.getByTestId('detail-edit-btn').click();
     await expect(page.getByTestId('edit-locked-banner')).toBeVisible();
     await expect(page.locator('#form-claim')).toBeDisabled();
+    // Locked entries must not show the "blank clears rationale" hint.
+    await expect(page.getByTestId('entry-form-modal')).not.toContainText('Blank clears the rationale.');
     await page.getByRole('button', { name: 'Cancel' }).click();
 
     // Delete revised entry permanently.
@@ -171,6 +182,59 @@ test.describe('shared-agent-memory web UI (open mode)', () => {
     expect(recallCalls).toBe(0);
   });
 
+  test('hybrid paging shows a page-relative match count on later pages', async ({
+    page,
+  }) => {
+    await page.route('**/api/recall', async (route) => {
+      const body = route.request().postDataJSON() as { offset?: number };
+      const offset = body.offset ?? 0;
+      const make = (i: number) => ({
+        id: 1000 + i,
+        kind: 'fact',
+        claim: `Mock hybrid match ${i}`,
+        rationale: null,
+        status: 'active',
+        supersedes_id: null,
+        tags: [],
+        source_agent: null,
+        source_session: null,
+        source_ref: null,
+        source_host: null,
+        source_os: null,
+        source_os_version: null,
+        project: null,
+        created_at: '2027-01-01T00:00:00Z',
+        updated_at: '2027-01-01T00:00:00Z',
+        score: 1,
+      });
+      // 57 matches total: 50 on page 1, 7 on the short last page.
+      const results = Array.from({ length: offset === 0 ? 50 : 7 }, (_, i) => make(offset + i));
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ results }),
+      });
+    });
+    await page.goto(OPEN_URL);
+    await expect(page.getByTestId('entry-list')).toBeVisible();
+    await page.locator('#search-input').fill('mock');
+    await page.getByTestId('search-submit').click();
+    // First page is full, so the meta shows the page range.
+    await expect(page.getByTestId('results-meta')).toContainText('1–50 hybrid matches');
+
+    const next = page.getByTestId('hybrid-pagination').getByRole('button', { name: 'Next' });
+    await expect(next).toBeEnabled();
+    await next.click();
+    await expect(page.getByTestId('entry-list').locator('button')).toHaveCount(7);
+    // Short last page still reports the matched range 51–57.
+    await expect(page.getByTestId('results-meta')).toContainText('51–57 hybrid matches');
+    const prev = page.getByTestId('hybrid-pagination').getByRole('button', { name: 'Previous' });
+    await expect(prev).toBeEnabled();
+    await prev.click();
+    await expect(page.getByTestId('entry-list').locator('button')).toHaveCount(50);
+    await expect(page.getByTestId('results-meta')).toContainText('1–50 hybrid matches');
+  });
+
   test('empty hybrid next page keeps the pager so Previous returns to results', async ({
     page,
   }) => {
@@ -179,7 +243,7 @@ test.describe('shared-agent-memory web UI (open mode)', () => {
       const results =
         (body.offset ?? 0) === 0
           ? Array.from({ length: 50 }, (_, i) => ({
-              id: 1000 + i,
+              id: 2000 + i,
               kind: 'fact',
               claim: `Mock hybrid match ${i}`,
               rationale: null,
@@ -208,8 +272,6 @@ test.describe('shared-agent-memory web UI (open mode)', () => {
     await expect(page.getByTestId('entry-list')).toBeVisible();
     await page.locator('#search-input').fill('mock');
     await page.getByTestId('search-submit').click();
-    await expect(page.getByTestId('results-meta')).toContainText('50 hybrid matches');
-
     const next = page.getByTestId('hybrid-pagination').getByRole('button', { name: 'Next' });
     await expect(next).toBeEnabled();
     await next.click();
@@ -218,8 +280,7 @@ test.describe('shared-agent-memory web UI (open mode)', () => {
     const prev = page.getByTestId('hybrid-pagination').getByRole('button', { name: 'Previous' });
     await expect(prev).toBeEnabled();
     await prev.click();
-    await expect(page.getByTestId('entry-list')).toBeVisible();
-    await expect(page.getByTestId('results-meta')).toContainText('50 hybrid matches');
+    await expect(page.getByTestId('entry-list').locator('button')).toHaveCount(50);
   });
 
   test('401 after open-mode boot clears private state and re-prompts for API key', async ({
