@@ -178,7 +178,11 @@ def test_e2e_full_lifecycle_mcp_rest_cli_restart_and_reembed(tmp_path):
         id1 = asyncio.run(mcp_step())
 
         # 2. REST API: unauthenticated rejected, authenticated recall + revise succeeds.
-        assert httpx.get(f"{base_url}/health", timeout=5).json() == {"ok": True, "entries": 1}
+        assert httpx.get(f"{base_url}/health", timeout=5).json() == {
+            "ok": True,
+            "entries": 1,
+            "auth_required": True,
+        }
         assert httpx.post(f"{base_url}/api/recall", json={"query": "8787"}, timeout=5).status_code == 401
 
         auth_hdrs = {
@@ -272,7 +276,11 @@ def test_e2e_full_lifecycle_mcp_rest_cli_restart_and_reembed(tmp_path):
         # 5. Stop and restart the service: verify persistence across process restarts.
         _stop_service(proc)
         proc, base_url = _start_service(cfg_path, port, api_key)
-        assert httpx.get(f"{base_url}/health", timeout=5).json() == {"ok": True, "entries": 3}
+        assert httpx.get(f"{base_url}/health", timeout=5).json() == {
+            "ok": True,
+            "entries": 3,
+            "auth_required": True,
+        }
         rec2 = httpx.post(
             f"{base_url}/api/recall",
             json={"query": "FreeBSD"},

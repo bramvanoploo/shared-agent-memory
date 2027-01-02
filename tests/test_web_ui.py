@@ -1,4 +1,4 @@
-"""Tests for the read-only web UI routes, security headers, Origin checks, and extended API."""
+"""Tests for the web UI static routes, security headers, Origin checks, and extended API."""
 
 from starlette.testclient import TestClient
 
@@ -7,6 +7,18 @@ def _client(store, **kwargs):
     from memstore.service import create_app
 
     return TestClient(create_app(store, **kwargs), base_url="http://localhost")
+
+
+def test_health_auth_required_flag(store, monkeypatch):
+    monkeypatch.delenv("MEMORY_API_KEY", raising=False)
+    r_open = _client(store).get("/health")
+    assert r_open.status_code == 200
+    assert r_open.json()["auth_required"] is False
+
+    monkeypatch.setenv("MEMORY_API_KEY", "s3cret")
+    r_locked = _client(store).get("/health")
+    assert r_locked.status_code == 200
+    assert r_locked.json()["auth_required"] is True
 
 
 def test_api_list_sort_q_offset_total(tmp_path):
@@ -138,11 +150,9 @@ def test_api_facets(store):
 
 def test_browser_same_origin_post_allowed_and_cross_origin_blocked(store):
     c = _client(store, allowed_hosts=["192.168.1.50", "192.168.1.50:*", "localhost", "localhost:*"])
-    # Same-origin loopback POST succeeds.
     r_ok = c.post("/api/list", json={}, headers={"Origin": "http://localhost:8787"})
     assert r_ok.status_code == 200
 
-    # Same-origin LAN host POST succeeds.
     c_lan = TestClient(
         __import__("memstore.service", fromlist=["create_app"]).create_app(
             store, allowed_hosts=["192.168.1.50", "192.168.1.50:*"]
@@ -152,43 +162,72 @@ def test_browser_same_origin_post_allowed_and_cross_origin_blocked(store):
     assert c_lan.post("/api/list", json={}, headers={"Origin": "http://192.168.1.50:8787"}).status_code == 200
     assert c_lan.post("/api/list", json={}, headers={"Origin": "https://192.168.1.50:8787"}).status_code == 200
 
-    # Cross-origin POST is rejected with 403.
     r_bad = c.post("/api/list", json={}, headers={"Origin": "https://evil.example"})
     assert r_bad.status_code == 403
 
 
-def test_static_ui_routes_and_security_headers(store):
+def test_static_ui_routes_and_security_headers(store, tmp_path, monkeypatch):
+    import memstore.service as svc
+
+    web_dir = tmp_path / "web"
+    assets_dir = web_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (web_dir / "index.html").write_text("<!doctype html><html><body>ok</body></html>")
+    (web_dir / "theme-bootstrap.js").write_text("// theme")
+    (web_dir / "splash-wave-grid.js").write_text("// wave")
+    (web_dir / "favicon.svg").write_text("<svg></svg>")
+    (assets_dir / "index-abc123.js").write_text("console.log('ok');")
+    (assets_dir / "index-abc123.css").write_text("body{}")
+    (assets_dir / "secret.py").write_text("nope")
+    monkeypatch.setattr(svc, "_WEB_DIR", web_dir)
+
     c = _client(store)
     r = c.get("/")
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/html")
     csp = r.headers["content-security-policy"]
     assert "script-src 'self'" in csp
+    assert "worker-src 'self'" in csp
     assert "object-src 'none'" in csp
     assert "frame-ancestors 'none'" in csp
-    assert "require-trusted-types-for 'script'" in csp
     assert r.headers["x-frame-options"] == "DENY"
     assert r.headers["x-content-type-options"] == "nosniff"
     assert r.headers["referrer-policy"] == "strict-origin-when-cross-origin"
     assert r.headers["cross-origin-resource-policy"] == "same-origin"
     assert r.headers["cache-control"] == "no-cache"
 
-    for name, expected_type in (
-        ("app.css", "text/css"),
-        ("app.js", "text/javascript"),
-        ("theme-init.js", "text/javascript"),
-        ("favicon.svg", "image/svg+xml"),
+    for path, expected_type in (
+        ("/theme-bootstrap.js", "text/javascript"),
+        ("/splash-wave-grid.js", "text/javascript"),
+        ("/favicon.svg", "image/svg+xml"),
     ):
-        ar = c.get(f"/assets/{name}")
-        assert ar.status_code == 200, name
-        assert ar.headers["content-type"].startswith(expected_type)
-        assert ar.headers["x-content-type-options"] == "nosniff"
+        pr = c.get(path)
+        assert pr.status_code == 200, path
+        assert pr.headers["content-type"].startswith(expected_type)
+        assert pr.headers["cache-control"] == "no-cache"
 
-    # HEAD returns 200 with empty body.
+    ar = c.get("/assets/index-abc123.js")
+    assert ar.status_code == 200
+    assert ar.headers["content-type"].startswith("text/javascript")
+    assert "immutable" in ar.headers["cache-control"]
+
+    ac = c.get("/assets/index-abc123.css")
+    assert ac.status_code == 200
+    assert ac.headers["content-type"].startswith("text/css")
+
     rh = c.head("/")
     assert rh.status_code == 200 and rh.content == b""
 
-    # Non-whitelisted assets and traversal attempts return 404.
+    assert c.get("/assets/secret.py").status_code == 404
     assert c.get("/assets/nonexistent.js").status_code == 404
-    assert c.get("/assets/../service.py").status_code == 404
-    assert c.get("/assets/..%2fservice.py").status_code == 404
+    assert c.get("/assets/../index.html").status_code == 404
+    assert c.get("/assets/..%2findex.html").status_code == 404
+
+
+def test_unbuilt_ui_returns_503(store, tmp_path, monkeypatch):
+    import memstore.service as svc
+
+    monkeypatch.setattr(svc, "_WEB_DIR", tmp_path / "missing")
+    r = _client(store).get("/")
+    assert r.status_code == 503
+    assert "pnpm --dir web build" in r.json()["error"]

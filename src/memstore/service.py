@@ -52,18 +52,26 @@ _DEFAULT_ALLOWED_HOSTS = [
 ]
 
 _WEB_DIR = Path(__file__).resolve().parent / "web"
-_WEB_ASSETS = {
-    "app.css": "text/css; charset=utf-8",
-    "app.js": "text/javascript; charset=utf-8",
-    "theme-init.js": "text/javascript; charset=utf-8",
-    "favicon.svg": "image/svg+xml",
+_PUBLIC_UI_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/theme-bootstrap.js": ("theme-bootstrap.js", "text/javascript; charset=utf-8"),
+    "/splash-wave-grid.js": ("splash-wave-grid.js", "text/javascript; charset=utf-8"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+}
+_ASSET_MEDIA_TYPES = {
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".woff2": "font/woff2",
 }
 _UI_SECURITY_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'self'; script-src 'self'; style-src 'self'; "
-        "img-src 'self' data:; object-src 'none'; base-uri 'none'; "
-        "frame-ancestors 'none'; form-action 'self'; "
-        "require-trusted-types-for 'script'"
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "worker-src 'self'; img-src 'self' data:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
     ),
     "X-Frame-Options": "DENY",
     "X-Content-Type-Options": "nosniff",
@@ -71,17 +79,17 @@ _UI_SECURITY_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
     "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
     "Permissions-Policy": "camera=(), geolocation=(), microphone=()",
-    "Cache-Control": "no-cache",
 }
 
 
 def _is_public_ui_request(method: str, path: str) -> bool:
     if method not in ("GET", "HEAD"):
         return False
-    if path == "/":
+    if path in _PUBLIC_UI_FILES:
         return True
     if path.startswith("/assets/"):
-        return path[len("/assets/") :] in _WEB_ASSETS
+        rel = path[len("/assets/") :]
+        return bool(rel) and ".." not in rel.split("/")
     return False
 
 
@@ -505,9 +513,12 @@ def create_app(
             raise _BadRequest("request body must be a JSON object")
         return body
 
+    # Optional bearer-token auth (env var only — never in the TOML config).
+    api_key = os.environ.get("MEMORY_API_KEY", "")
+
     async def health(request: Request) -> Response:
         count = await run_in_threadpool(store.count)
-        return JSONResponse({"ok": True, "entries": count})
+        return JSONResponse({"ok": True, "entries": count, "auth_required": bool(api_key)})
 
     async def api_remember(request: Request) -> Response:
         try:
@@ -725,26 +736,49 @@ def create_app(
             return JSONResponse({"error": "internal"}, status_code=500)
         return JSONResponse(data)
 
-    def _serve_ui_file(filename: str, media_type: str, request: Request) -> Response:
-        path = _WEB_DIR / filename
+    def _serve_ui_file(path: Path, media_type: str, cache_control: str, request: Request) -> Response:
         try:
             content = path.read_bytes()
         except OSError:
             return JSONResponse({"error": "not found"}, status_code=404)
         body = b"" if request.method == "HEAD" else content
-        return Response(body, media_type=media_type, headers=_UI_SECURITY_HEADERS)
+        headers = {**_UI_SECURITY_HEADERS, "Cache-Control": cache_control}
+        return Response(body, media_type=media_type, headers=headers)
 
-    async def ui_index(request: Request) -> Response:
-        return await run_in_threadpool(
-            _serve_ui_file, "index.html", "text/html; charset=utf-8", request
-        )
+    async def ui_public(request: Request) -> Response:
+        entry = _PUBLIC_UI_FILES.get(request.url.path)
+        if entry is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        filename, media_type = entry
+        target = _WEB_DIR / filename
+        if not target.is_file():
+            if filename == "index.html":
+                return JSONResponse(
+                    {"error": "web UI not built; run pnpm --dir web build"},
+                    status_code=503,
+                )
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return await run_in_threadpool(_serve_ui_file, target, media_type, "no-cache", request)
 
     async def ui_asset(request: Request) -> Response:
-        name = request.path_params["asset_name"]
-        media_type = _WEB_ASSETS.get(name)
+        rel = request.path_params["asset_path"]
+        assets_root = (_WEB_DIR / "assets").resolve()
+        try:
+            target = (assets_root / rel).resolve()
+        except (OSError, ValueError):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if not target.is_relative_to(assets_root) or not target.is_file():
+            return JSONResponse({"error": "not found"}, status_code=404)
+        media_type = _ASSET_MEDIA_TYPES.get(target.suffix.lower())
         if media_type is None:
             return JSONResponse({"error": "not found"}, status_code=404)
-        return await run_in_threadpool(_serve_ui_file, name, media_type, request)
+        return await run_in_threadpool(
+            _serve_ui_file,
+            target,
+            media_type,
+            "public, max-age=31536000, immutable",
+            request,
+        )
 
     async def api_stats(request: Request) -> Response:
         try:
@@ -792,8 +826,11 @@ def create_app(
     app = mcp_server.streamable_http_app(transport_security=settings)
     app.router.routes.extend(
         [
-            Route("/", ui_index, methods=["GET", "HEAD"]),
-            Route("/assets/{asset_name:str}", ui_asset, methods=["GET", "HEAD"]),
+            Route("/", ui_public, methods=["GET", "HEAD"]),
+            Route("/theme-bootstrap.js", ui_public, methods=["GET", "HEAD"]),
+            Route("/splash-wave-grid.js", ui_public, methods=["GET", "HEAD"]),
+            Route("/favicon.svg", ui_public, methods=["GET", "HEAD"]),
+            Route("/assets/{asset_path:path}", ui_asset, methods=["GET", "HEAD"]),
             Route("/health", health, methods=["GET"]),
             Route("/api/remember", api_remember, methods=["POST"]),
             Route("/api/recall", api_recall, methods=["POST"]),
@@ -811,7 +848,6 @@ def create_app(
     # so /api/* and /health get the same Host/Origin/Content-Type checks.
     app = _TransportSecurity(app, TransportSecurityMiddleware(settings))
     # Optional bearer-token auth (env var only — never in the TOML config).
-    api_key = os.environ.get("MEMORY_API_KEY", "")
     if api_key:
         app = _ApiKey(app, api_key)
     return app

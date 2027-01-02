@@ -12,3 +12,9 @@ __pycache__/
 # overrides (keeps host-specific values out of the committed compose files).
 docs/superpowers/
 compose.override.yaml
+
+# Built web UI bundle (compiled from web/ via pnpm build)
+src/memstore/web/
+web/node_modules/
+web/test-results/
+web/playwright-report/

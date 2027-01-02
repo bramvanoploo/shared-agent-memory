@@ -50,11 +50,31 @@ def test_key_guards_every_other_route(store, monkeypatch):
     assert c.get("/mcp").status_code == 401
 
 
-def test_api_key_allows_ui_shell_but_guards_facets_and_api(store, monkeypatch):
+def test_api_key_allows_ui_shell_but_guards_facets_and_api(store, monkeypatch, tmp_path):
+    import memstore.service as svc
+
+    web_dir = tmp_path / "web"
+    assets_dir = web_dir / "assets"
+    assets_dir.mkdir(parents=True)
+    (web_dir / "index.html").write_text("<html></html>")
+    (web_dir / "theme-bootstrap.js").write_text("// theme")
+    (web_dir / "splash-wave-grid.js").write_text("// wave")
+    (web_dir / "favicon.svg").write_text("<svg></svg>")
+    (assets_dir / "app-hash.js").write_text("// app")
+    (assets_dir / "app-hash.css").write_text("body{}")
+    monkeypatch.setattr(svc, "_WEB_DIR", web_dir)
+
     monkeypatch.setenv("MEMORY_API_KEY", "s3cret")
     c = client(store)
-    # Empty static UI shell and whitelisted assets load unauthenticated.
-    for path in ("/", "/assets/app.css", "/assets/app.js", "/assets/theme-init.js", "/assets/favicon.svg"):
+    # Empty static UI shell and allowlisted assets load unauthenticated.
+    for path in (
+        "/",
+        "/theme-bootstrap.js",
+        "/splash-wave-grid.js",
+        "/favicon.svg",
+        "/assets/app-hash.js",
+        "/assets/app-hash.css",
+    ):
         assert c.get(path).status_code == 200, path
         assert c.head(path).status_code == 200, path
     # Non-GET on / and all /api/* stay locked.
