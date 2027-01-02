@@ -52,7 +52,8 @@ You need Docker and (for GPU embedding) a supported GPU — CPU works too, see
 [Hardware](#hardware).
 
 ```bash
-# 1. Copy the example compose file (pulls the published GHCR image — no build step)
+# 1. Copy the example compose file (pulls the published image — no build step;
+#    also available on Docker Hub as bramvanoploo/shared-agent-memory)
 curl -O https://raw.githubusercontent.com/bramvanoploo/shared-agent-memory/main/docker-compose.example.yml
 mv docker-compose.example.yml docker-compose.yml
 
