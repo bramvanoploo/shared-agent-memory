@@ -42,9 +42,31 @@ SQLite store, served over MCP and a small REST API.
 Under the hood: writes are deduped (with non-blocking near-duplicate hints)
 and embedded (1024-dim vectors via Qwen3-Embedding-0.6B), stored in SQLite;
 recall fuses vector search (sqlite-vec) with weighted FTS5 keyword search over
-both `claim` and `rationale`. The same data is exposed as MCP tools
-(`remember`/`recall`/`revise`/`forget`/`get`/`list`), a REST API (including
-stats and online SQLite backup), and a CLI.
+both `claim` and `rationale`. The same data is exposed through a built-in web
+interface, MCP tools (`remember`/`recall`/`revise`/`forget`/`get`/`list`), a
+REST API (including stats and online SQLite backup), and a CLI.
+
+## Web interface
+
+Open `http://localhost:8787/` to browse, search, filter, sort, inspect revision
+chains, and create, edit, reject, or delete memories with automatic dark/light
+mode and optional `MEMORY_API_KEY` login gating.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="documentation/assets/web-ui-dark.png">
+  <img alt="shared-agent-memory web interface showing search, filter dropdowns, memory list, provenance details, and revision chain" src="documentation/assets/web-ui-light.png">
+</picture>
+
+- **Zero runtime overhead:** compiled Svelte 5 static assets served directly
+  from the existing server (no Node.js at runtime).
+- **Hybrid + keyword search:** hybrid semantic search runs on explicit submit;
+  browsing, filtering, sorting, and keyword-only search stay on SQLite and
+  never wake `memory-embed`.
+- **Safe editing & optional auth:** client-side Zod validation mirrors backend
+  limits, live banners warn when edits create a new revision, and sign-in /
+  sign-out controls appear only when `MEMORY_API_KEY` is configured.
+
+See [documentation/web-ui.md](documentation/web-ui.md) for the full guide.
 
 ## Quick start
 
@@ -268,6 +290,8 @@ set `EMBED_URL` to it, dropping the `memory-embed` service — see
 
 ## Documentation
 
+- [documentation/web-ui.md](documentation/web-ui.md) — built-in web interface,
+  search modes, entry management, theme, and dev build
 - [documentation/configuration.md](documentation/configuration.md) — every
   setting, host allowlist, API key, markdown/JSON mirror, volumes, online backups
 - [documentation/embedder.md](documentation/embedder.md) — model pinning, GPU
