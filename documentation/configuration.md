@@ -69,8 +69,10 @@ compose environment (or `docker run -e`). Generate a key with:
 openssl rand -hex 32
 ```
 
-With a key set, every request except `/health` (and the empty static web UI shell
-at `GET /` and `/assets/*`, which contains no database content) must carry
+With a key set, every request except `/health` (which includes
+`"auth_required": true|false`) and the empty static web UI shell
+(`GET`/`HEAD` on `/`, `/theme-bootstrap.js`, `/splash-wave-grid.js`,
+`/favicon.svg`, and `/assets/*`, containing no database content) must carry
 `Authorization: Bearer <key>`:
 
 ```bash
@@ -78,10 +80,10 @@ curl -H "Authorization: Bearer $MEMORY_API_KEY" http://YOUR_SERVER:8787/api/expo
 MEMORY_API_KEY=<key> bin/mem recall "anything"
 ```
 
-When you open the read-only web UI in a browser against a key-protected server
-(or after rotating `MEMORY_API_KEY`), it prompts for the key before calling any
-`/api/*` endpoint and stores the verified key in that browser's `localStorage`
-until you sign out or the server key changes.
+When `MEMORY_API_KEY` is unset, the web UI shows no sign-in or sign-out
+controls. When a key is set (or rotated), it prompts for the key before calling
+any `/api/*` endpoint, stores the verified key in that browser's `localStorage`,
+and shows **Sign out** only while signed in.
 
 MCP clients send the same header — in OpenCode (`opencode.json`):
 

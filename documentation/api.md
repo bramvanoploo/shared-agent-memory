@@ -95,8 +95,11 @@ Tools: `remember`, `recall`, `revise`, `forget`, `get`, `list`.
 ## REST
 
 ```
-GET  /                     → Read-only web UI (static shell; prompts for MEMORY_API_KEY if set)
-GET  /assets/{name}        → Whitelisted static UI assets (app.css, app.js, theme-init.js, favicon.svg)
+GET  /                     → Web UI (Svelte 5 bundle; prompts for MEMORY_API_KEY only when set)
+GET  /theme-bootstrap.js   → Pre-paint theme bootstrap script
+GET  /splash-wave-grid.js  → Interactive WaveGrid background renderer / Web Worker
+GET  /favicon.svg          → Web UI icon
+GET  /assets/{path}        → Immutable hashed Vite UI assets (.js, .css, .svg, .ico, .png, .webp, .woff2)
 POST /api/remember         {claim, kind?, rationale?, project?, source_agent?, source_session?,
                             source_host?, source_os?, source_os_version?,
                             supersedes_id?, tags?}
@@ -114,7 +117,7 @@ GET  /api/facets           → {total, by_status, kinds, projects, agents, hosts
 GET  /api/stats            → {total, by_status, by_kind, by_agent, by_host, by_os, by_project, top_tags}
 GET  /api/export           → Markdown dump of all entries
 GET  /api/backup           → Consistent SQLite snapshot (application/vnd.sqlite3)
-GET  /health
+GET  /health               → {ok, entries, auth_required}
 ```
 
 `POST /api/list` accepts optional `sort` (`created_desc` [default], `created_asc`,

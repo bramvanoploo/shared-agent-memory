@@ -68,7 +68,7 @@ bash download-model.sh ./models
 docker compose up -d
 ```
 
-The service listens on `http://localhost:8787` (read-only web UI at `/`, MCP at
+The service listens on `http://localhost:8787` (web UI at `/`, MCP at
 `/mcp`, REST at `/api/*`, health at `/health`).
 
 Want to build from source instead? Clone the repo and run
@@ -279,7 +279,11 @@ set `EMBED_URL` to it, dropping the `memory-embed` service — see
 
 ```bash
 uv sync
-uv run pytest        # 161 tests
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+pnpm --dir web test      # 20 unit tests
+pnpm --dir web test:e2e  # 4 Playwright E2E tests
+uv run pytest            # 163 tests
 ```
 
 ## License
