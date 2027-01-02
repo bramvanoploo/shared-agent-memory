@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script src="/assets/theme-init.js"></script>
+  <title>shared-agent-memory</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script defer src="/assets/app.js"></script>
+</head>
+<body>
+  <svg hidden aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="icon-logo" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="4" y="5" width="16" height="14" rx="3"/>
+      <path d="M8.5 10h7M8.5 14h4.5"/>
+    </symbol>
+    <symbol id="icon-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="11" cy="11" r="7"/>
+      <path d="m20 20-3.5-3.5"/>
+    </symbol>
+    <symbol id="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="4"/>
+      <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+    </symbol>
+    <symbol id="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79Z"/>
+    </symbol>
+    <symbol id="icon-lock" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="4" y="11" width="16" height="10" rx="2"/>
+      <path d="M8 11V7a4 4 0 0 1 8 0v4"/>
+    </symbol>
+    <symbol id="icon-logout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/>
+      <path d="m16 17 5-5-5-5M21 12H9"/>
+    </symbol>
+    <symbol id="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="9" y="9" width="11" height="11" rx="2"/>
+      <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>
+    </symbol>
+    <symbol id="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m5 12 5 5L20 7"/>
+    </symbol>
+    <symbol id="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M18 6 6 18M6 6l12 12"/>
+    </symbol>
+    <symbol id="icon-chain" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+      <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+    </symbol>
+    <symbol id="icon-chevron-left" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m15 18-6-6 6-6"/>
+    </symbol>
+    <symbol id="icon-chevron-right" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m9 18 6-6-6-6"/>
+    </symbol>
+    <symbol id="icon-alert" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="9"/>
+      <path d="M12 8v4M12 16h.01"/>
+    </symbol>
+    <symbol id="icon-sparkles" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="m12 3 1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2L12 3Z"/>
+    </symbol>
+    <symbol id="icon-filter" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M3 5h18M6 12h12M10 19h4"/>
+    </symbol>
+  </svg>
+
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg class="icon"><use href="#icon-logo"/></svg>
+          </span>
+          <div class="brand-text">
+            <h1 class="brand-title">shared-agent-memory</h1>
+            <p id="status-summary" class="status-summary" aria-live="polite">Loading…</p>
+          </div>
+        </div>
+        <div class="topbar-actions">
+          <span class="readonly-badge">Read-only</span>
+          <button
+            id="theme-toggle"
+            class="icon-btn"
+            type="button"
+            aria-label="Switch color theme"
+            title="Switch color theme"
+          >
+            <svg class="icon theme-icon-dark" aria-hidden="true"><use href="#icon-moon"/></svg>
+            <svg class="icon theme-icon-light" aria-hidden="true"><use href="#icon-sun"/></svg>
+          </button>
+          <button
+            id="sign-out-btn"
+            class="btn btn-ghost btn-sm"
+            type="button"
+            hidden
+            aria-label="Sign out and clear saved API key"
+          >
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-logout"/></svg>
+            <span>Sign out</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <section class="controls-band" aria-label="Search and filters">
+      <div class="controls-inner">
+        <form id="search-form" class="search-row" role="search">
+          <div class="search-input-wrap">
+            <svg class="icon search-icon" aria-hidden="true"><use href="#icon-search"/></svg>
+            <label class="sr-only" for="search-input">Search memories</label>
+            <input
+              id="search-input"
+              class="search-input"
+              type="search"
+              placeholder="Search memories… (Enter to search, / to focus)"
+              autocomplete="off"
+              spellcheck="false"
+            >
+            <button
+              id="search-clear"
+              class="search-clear"
+              type="button"
+              hidden
+              aria-label="Clear search query"
+            >
+              <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-close"/></svg>
+            </button>
+          </div>
+          <div class="search-mode-wrap">
+            <label class="sr-only" for="search-mode">Search mode</label>
+            <select id="search-mode" class="control-select mode-select" aria-label="Search mode">
+              <option value="hybrid">Hybrid (semantic)</option>
+              <option value="keyword">Keyword only</option>
+            </select>
+          </div>
+          <button id="search-submit" class="btn btn-primary" type="submit">
+            <span>Search</span>
+          </button>
+        </form>
+
+        <div class="filters-grid">
+          <div class="filter-field">
+            <label class="filter-label" for="filter-status">Status</label>
+            <select id="filter-status" class="control-select">
+              <option value="active">Active</option>
+              <option value="superseded">Superseded</option>
+              <option value="rejected">Rejected</option>
+              <option value="all">All statuses</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label class="filter-label" for="filter-kind">Kind</label>
+            <select id="filter-kind" class="control-select">
+              <option value="">Any kind</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label class="filter-label" for="filter-project">Project</label>
+            <select id="filter-project" class="control-select">
+              <option value="">Any project</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label class="filter-label" for="filter-tag">Tag</label>
+            <select id="filter-tag" class="control-select">
+              <option value="">Any tag</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label class="filter-label" for="filter-agent">Agent</label>
+            <select id="filter-agent" class="control-select">
+              <option value="">Any agent</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label class="filter-label" for="filter-host">Host</label>
+            <select id="filter-host" class="control-select">
+              <option value="">Any host</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label class="filter-label" for="filter-os">OS</label>
+            <select id="filter-os" class="control-select">
+              <option value="">Any OS</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label class="filter-label" for="filter-since">Since</label>
+            <select id="filter-since" class="control-select">
+              <option value="">Any time</option>
+              <option value="24h">Last 24 hours</option>
+              <option value="7d">Last 7 days</option>
+              <option value="30d">Last 30 days</option>
+              <option value="90d">Last 90 days</option>
+            </select>
+          </div>
+          <div class="filter-field">
+            <label class="filter-label" for="filter-sort">Sort</label>
+            <select id="filter-sort" class="control-select">
+              <option value="created_desc">Newest first</option>
+              <option value="created_asc">Oldest first</option>
+              <option value="updated_desc">Recently updated</option>
+              <option value="updated_asc">Least recently updated</option>
+              <option value="kind_asc">Kind (A–Z)</option>
+              <option value="project_asc">Project (A–Z)</option>
+              <option value="id_desc">ID (high → low)</option>
+              <option value="id_asc">ID (low → high)</option>
+              <option value="relevance" hidden>Relevance</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="active-filters" class="active-filters" hidden></div>
+
+        <div id="status-banner" class="banner" role="alert" hidden></div>
+      </div>
+    </section>
+
+    <main class="workspace">
+      <section id="list-pane" class="list-pane" aria-label="Memory entries">
+        <div class="list-toolbar">
+          <p id="results-meta" class="results-meta" aria-live="polite">Loading entries…</p>
+          <button id="clear-filters-btn" class="btn btn-ghost btn-sm" type="button" hidden>
+            Clear filters
+          </button>
+        </div>
+
+        <div id="entry-list" class="entry-list" role="list"></div>
+
+        <div id="empty-state" class="empty-state" hidden>
+          <svg class="icon empty-icon" aria-hidden="true"><use href="#icon-filter"/></svg>
+          <h2 id="empty-title" class="empty-title">No matching memories</h2>
+          <p id="empty-desc" class="empty-desc">Try broadening your search or clearing active filters.</p>
+          <button id="empty-clear-btn" class="btn btn-secondary" type="button">Clear filters</button>
+        </div>
+
+        <nav id="pagination" class="pagination" aria-label="Pagination" hidden>
+          <button id="prev-page" class="btn btn-secondary btn-sm" type="button">
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-chevron-left"/></svg>
+            <span>Previous</span>
+          </button>
+          <span id="page-info" class="page-info"></span>
+          <button id="next-page" class="btn btn-secondary btn-sm" type="button">
+            <span>Next</span>
+            <svg class="icon icon-sm" aria-hidden="true"><use href="#icon-chevron-right"/></svg>
+          </button>
+        </nav>
+      </section>
+
+      <aside id="detail-pane" class="detail-pane" aria-label="Memory details">
+        <div id="detail-empty" class="detail-empty">
+          <svg class="icon empty-icon" aria-hidden="true"><use href="#icon-logo"/></svg>
+          <p class="detail-empty-title">Select a memory</p>
+          <p class="detail-empty-desc">Choose an entry from the list to read its full claim, rationale, provenance, and revision history.</p>
+        </div>
+        <div id="detail-content" class="detail-content" hidden></div>
+      </aside>
+    </main>
+  </div>
+
+  <dialog id="detail-dialog" class="detail-dialog" closedby="any" aria-labelledby="detail-dialog-title">
+    <div class="dialog-header">
+      <h2 id="detail-dialog-title" class="dialog-title">Memory details</h2>
+      <button id="detail-dialog-close" class="icon-btn" type="button" aria-label="Close memory details">
+        <svg class="icon" aria-hidden="true"><use href="#icon-close"/></svg>
+      </button>
+    </div>
+    <div id="detail-dialog-body" class="dialog-body"></div>
+  </dialog>
+
+  <dialog id="auth-dialog" class="auth-dialog" closedby="none" aria-labelledby="auth-dialog-title">
+    <div class="auth-card">
+      <div class="auth-head">
+        <span class="brand-mark" aria-hidden="true">
+          <svg class="icon"><use href="#icon-lock"/></svg>
+        </span>
+        <div>
+          <h1 id="auth-dialog-title" class="auth-title">API key required</h1>
+          <p id="auth-subtitle" class="auth-subtitle">
+            Enter the server's <code>MEMORY_API_KEY</code> to unlock the database. It is saved in this browser until cleared or rotated.
+          </p>
+        </div>
+      </div>
+      <form id="auth-form" class="auth-form">
+        <div class="form-group">
+          <label class="filter-label" for="api-key-input">API key</label>
+          <input
+            id="api-key-input"
+            class="control-input"
+            type="password"
+            autocomplete="current-password"
+            placeholder="Paste API key…"
+            required
+            autofocus
+          >
+        </div>
+        <p id="auth-error" class="auth-error" role="alert" hidden></p>
+        <div class="auth-actions">
+          <button id="auth-submit" class="btn btn-primary" type="submit">Unlock</button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+</body>
+</html>
