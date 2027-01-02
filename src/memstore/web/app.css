@@ -164,7 +164,12 @@ html {
   color: var(--text);
   background: var(--bg);
   accent-color: var(--accent);
+  scrollbar-color: var(--border-strong) transparent;
   -webkit-font-smoothing: antialiased;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 body {
@@ -454,9 +459,11 @@ code {
   color: var(--text-subtle);
 }
 
-.search-input:focus {
+.search-input:focus-visible {
   background: var(--surface);
   border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .search-input::-webkit-search-cancel-button {
@@ -1178,6 +1185,19 @@ dialog::backdrop {
 
   .filters-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .filters-grid .filter-field:last-child {
+    grid-column: 1 / -1;
+  }
+
+  .brand-title {
+    font-size: 15px;
+    white-space: nowrap;
+  }
+
+  .status-summary {
+    white-space: normal;
   }
 
   .btn,
