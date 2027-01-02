@@ -160,8 +160,10 @@ def test_concurrent_writers(store):
 def test_export_markdown_text(store):
     old = store.remember("Legacy decision.", kind="decision")
     store.remember("New decision.", supersedes_id=old["id"], tags=["a"])
+    store.remember("Explained decision.", rationale="because it works.")
     text = store.export_markdown_text()
     assert "Legacy decision." in text and "supersedes #" in text
+    assert "- rationale: because it works." in text
 
 
 def test_normalize_since_forms():
@@ -596,6 +598,24 @@ def test_mirror_format_switch_cleans_other_tree(tmp_path):
         s2.close()
 
 
+def test_dedup_project_fill_renames_mirror_file(tmp_path):
+    from memstore.store import Store
+
+    mir = tmp_path / "projfill"
+    s = Store(tmp_path / "pf.db", lambda t: [0.1] * 8, dim=8, mirror_dir=mir)
+    try:
+        a = s.remember("Claim for project.")
+        base = mir / "memory-md" / "decision"
+        assert (base / "claim-for-project.md").exists()
+        b = s.remember("Claim for project.", project="acme")
+        assert b["deduplicated"] is True and b["id"] == a["id"]
+        assert not (base / "claim-for-project.md").exists()  # old key pruned
+        assert (base / "acme_claim-for-project.md").exists()
+        assert s.get(a["id"])["project"] == "acme"
+    finally:
+        s.close()
+
+
 def test_recall_status_filter_is_pre_rank(tmp_path):
     # 20 superseded entries sit closer to the query than the active target;
     # the active entry must still be found with the default pool.
@@ -709,6 +729,37 @@ def test_tags_must_be_list_of_strings(store):
         store.remember("Thing.", tags="homelab")
     with pytest.raises(ValueError):
         store.recall("thing", tags="homelab")
+
+
+def test_field_type_validation(store):
+    with pytest.raises(ValueError, match="claim must be a string"):
+        store.remember(123)
+    with pytest.raises(ValueError, match="supersedes_id must be an integer"):
+        store.remember("typed.", supersedes_id="1")
+    with pytest.raises(ValueError, match="query must be a string"):
+        store.recall(123)
+    with pytest.raises(ValueError, match="limit must be an integer"):
+        store.recall("q", limit="8")
+    with pytest.raises(ValueError, match="id must be an integer"):
+        store.get("1")
+    with pytest.raises(ValueError, match="limit must be an integer"):
+        store.list_entries(limit="20")
+
+
+def test_tags_count_and_length_limits(store):
+    with pytest.raises(ValueError, match="tags exceeds"):
+        store.remember("x.", tags=[f"t{i}" for i in range(33)])
+    with pytest.raises(ValueError, match="each tag must be"):
+        store.remember("x.", tags=[""])
+    with pytest.raises(ValueError, match="each tag must be"):
+        store.remember("x.", tags=["t" * 65])
+
+
+def test_mirror_format_rejected(tmp_path):
+    from memstore.store import Store
+
+    with pytest.raises(ValueError, match="mirror_format"):
+        Store(tmp_path / "mf.db", lambda t: [0.1] * 8, dim=8, mirror_format="xml")
 
 
 def test_vec_status_migrates_from_old_schema(tmp_path):
@@ -851,6 +902,66 @@ def test_remember_concurrent_same_claim_dedups(tmp_path):
         assert results[0]["id"] == results[1]["id"]
         assert sorted(r["deduplicated"] for r in results) == [False, True]
         assert s.count() == 1
+    finally:
+        s.close()
+
+
+def test_concurrent_dedup_recheck_fills_fields_and_renames_mirror(tmp_path):
+    """Recheck-after-embed dedup hit that fills rationale+project: re-embeds the
+    entry and renames its mirror file (the paths only a race can reach).
+
+    The "seeder" thread embeds fast and wins the insert (NULL project, no
+    rationale); the "filler" thread embeds slower, so both its checks miss the
+    pre-insert state and its recheck finds the seeder's row and fills both."""
+    import threading
+    import time
+
+    from memstore.store import Store
+
+    def embed(text):
+        name = threading.current_thread().name
+        if name == "seeder":
+            time.sleep(0.15)
+        elif name == "filler":
+            time.sleep(0.3)
+        return [0.1] * 8
+
+    mir = tmp_path / "racefill"
+    s = Store(tmp_path / "recheck.db", embed, dim=8, mirror_dir=mir)
+    results = []
+    errors = []
+    lock = threading.Lock()
+
+    def worker(claim, **kw):
+        try:
+            r = s.remember(claim, **kw)
+            with lock:
+                results.append(r)
+        except Exception as e:  # noqa: BLE001
+            with lock:
+                errors.append(e)
+
+    t1 = threading.Thread(
+        target=worker,
+        name="filler",
+        args=("Same recheck claim.",),
+        kwargs={"rationale": "added later", "project": "race"},
+    )
+    t2 = threading.Thread(target=worker, name="seeder", args=("Same recheck claim.",))
+    try:
+        t1.start()
+        t2.start()
+        t1.join(timeout=10)
+        t2.join(timeout=10)
+        assert not errors
+        assert sorted(r["deduplicated"] for r in results) == [False, True]
+        assert s.count() == 1
+        final = s.get(results[0]["id"])
+        assert final["rationale"] == "added later"
+        assert final["project"] == "race"
+        base = mir / "memory-md" / "decision"
+        assert (base / "race_same-recheck-claim.md").exists()
+        assert not (base / "same-recheck-claim.md").exists()
     finally:
         s.close()
 
