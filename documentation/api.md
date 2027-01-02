@@ -95,22 +95,37 @@ Tools: `remember`, `recall`, `revise`, `forget`, `get`, `list`.
 ## REST
 
 ```
+GET  /                     → Read-only web UI (static shell; prompts for MEMORY_API_KEY if set)
+GET  /assets/{name}        → Whitelisted static UI assets (app.css, app.js, theme-init.js, favicon.svg)
 POST /api/remember         {claim, kind?, rationale?, project?, source_agent?, source_session?,
                             source_host?, source_os?, source_os_version?,
                             supersedes_id?, tags?}
                            → {id, status, deduplicated, similar?}
-POST /api/recall           {query, limit?, project?, tags?, since?, include_superseded?}
+POST /api/recall           {query, limit?, project?, kind?, tags?, since?, source_agent?,
+                            source_host?, source_os?, status?, include_superseded?}
 POST /api/revise           {id, claim?, rationale?, project?, tags?, status?, source_agent?,
                             source_session?, source_host?, source_os?, source_os_version?}
 POST /api/forget           {id}
 GET  /api/entry/{id}       (?chain=1 to include supersession chain)
-POST /api/list             {limit?, cursor? {created_at, id}, kind?, project?, tags?, since?, source_agent?,
-                            source_host?, source_os?, status?}  → {results, next_cursor?}
+POST /api/list             {limit?, cursor? {created_at, id}, offset?, sort?, q?, kind?, project?,
+                            tags?, since?, source_agent?, source_host?, source_os?, status?}
+                           → {results, next_cursor?, total}
+GET  /api/facets           → {total, by_status, kinds, projects, agents, hosts, os, tags}
 GET  /api/stats            → {total, by_status, by_kind, by_agent, by_host, by_os, by_project, top_tags}
 GET  /api/export           → Markdown dump of all entries
 GET  /api/backup           → Consistent SQLite snapshot (application/vnd.sqlite3)
 GET  /health
 ```
+
+`POST /api/list` accepts optional `sort` (`created_desc` [default], `created_asc`,
+`updated_desc`, `updated_asc`, `id_desc`, `id_asc`, `kind_asc`, `project_asc`, or
+`relevance` when `q` is provided), `q` (SQLite FTS5 keyword prefix+AND search —
+never calls the embedder), and `offset` (`int >= 0`). `cursor` cannot be combined
+with `offset`, a non-default `sort`, or a non-empty `q`.
+
+`GET /api/facets` returns exact non-null distinct values with counts for each
+filter dimension (used by the web UI dropdowns without colliding with
+`/api/stats`'s display labels).
 
 `POST /api/remember` and `POST /api/revise` also honor `X-Memory-Agent`,
 `X-Memory-Host`, `X-Memory-OS`, and `X-Memory-OS-Version` headers as fallbacks

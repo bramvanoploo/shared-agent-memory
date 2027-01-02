@@ -69,13 +69,19 @@ compose environment (or `docker run -e`). Generate a key with:
 openssl rand -hex 32
 ```
 
-With a key set, every request except `/health` must carry
+With a key set, every request except `/health` (and the empty static web UI shell
+at `GET /` and `/assets/*`, which contains no database content) must carry
 `Authorization: Bearer <key>`:
 
 ```bash
 curl -H "Authorization: Bearer $MEMORY_API_KEY" http://YOUR_SERVER:8787/api/export
 MEMORY_API_KEY=<key> bin/mem recall "anything"
 ```
+
+When you open the read-only web UI in a browser against a key-protected server
+(or after rotating `MEMORY_API_KEY`), it prompts for the key before calling any
+`/api/*` endpoint and stores the verified key in that browser's `localStorage`
+until you sign out or the server key changes.
 
 MCP clients send the same header — in OpenCode (`opencode.json`):
 

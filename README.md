@@ -68,8 +68,8 @@ bash download-model.sh ./models
 docker compose up -d
 ```
 
-The service listens on `http://localhost:8787` (MCP at `/mcp`, REST at `/api/*`,
-health at `/health`).
+The service listens on `http://localhost:8787` (read-only web UI at `/`, MCP at
+`/mcp`, REST at `/api/*`, health at `/health`).
 
 Want to build from source instead? Clone the repo and run
 `docker compose up -d --build` — the repo's [compose.yaml](compose.yaml) builds
@@ -279,7 +279,7 @@ set `EMBED_URL` to it, dropping the `memory-embed` service — see
 
 ```bash
 uv sync
-uv run pytest        # 150 tests
+uv run pytest        # 161 tests
 ```
 
 ## License
