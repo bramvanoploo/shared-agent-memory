@@ -60,8 +60,10 @@ mode and optional `MEMORY_API_KEY` login gating.
 - **Zero runtime overhead:** compiled Svelte 5 static assets served directly
   from the existing server (no Node.js at runtime).
 - **Hybrid + keyword search:** hybrid semantic search runs only on explicit
-  submit; browsing, filtering, sorting, changing filters under an active
-  query, and keyword-only search stay on SQLite and never wake `memory-embed`.
+  submit; browsing, filtering, and keyword-only search stay on SQLite and
+  never wake `memory-embed`. Changing filters while a hybrid query is
+  active falls back to keyword mode until you submit again; changing the
+  sort while hybrid results are displayed just re-sorts the cached results.
 - **Safe editing & optional auth:** client-side Zod validation mirrors backend
   limits, live banners warn when edits create a new revision, and sign-in /
   sign-out controls appear only when `MEMORY_API_KEY` is configured.

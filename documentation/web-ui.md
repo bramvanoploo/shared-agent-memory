@@ -28,8 +28,9 @@ that allowlist, while cross-origin requests remain rejected with `403`.
   (Enter or **Search** button). Calls `POST /api/recall`, combining vector
   similarity with FTS5 keyword ranking, and pages results with **Previous** /
   **Next**. Typing alone never fires a search, so `memory-embed` only wakes
-  when you explicitly submit; changing filters or sort while a hybrid query is
-  active falls back to keyword results until you submit again.
+  when you explicitly submit; changing filters while a hybrid query is
+  active falls back to keyword results until you submit again (changing the
+  sort while hybrid results are displayed just re-sorts the cached results).
 - **Keyword only:** instant SQLite FTS5 prefix+AND search via `POST /api/list`
   without waking `memory-embed`. Also offered as a one-click retry fallback if
   the embedder returns `503`.
