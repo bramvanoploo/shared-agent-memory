@@ -26,15 +26,18 @@ that allowlist, while cross-origin requests remain rejected with `403`.
   `POST /api/list` and **never wakes `memory-embed`**.
 - **Hybrid search (semantic + keyword):** default mode when you submit a query
   (Enter or **Search** button). Calls `POST /api/recall`, combining vector
-  similarity with FTS5 keyword ranking. Typing alone never fires a search, so
-  `memory-embed` only wakes when you explicitly submit.
+  similarity with FTS5 keyword ranking, and pages results with **Previous** /
+  **Next**. Typing alone never fires a search, so `memory-embed` only wakes
+  when you explicitly submit; changing filters or sort while a hybrid query is
+  active falls back to keyword results until you submit again.
 - **Keyword only:** instant SQLite FTS5 prefix+AND search via `POST /api/list`
   without waking `memory-embed`. Also offered as a one-click retry fallback if
   the embedder returns `503`.
 - **Filters:** Status (`active` default, `superseded`, `rejected`, `all`),
   Kind, Project, Tag, Agent, Host, OS, and Since presets. Filter dropdowns
-  populate exact non-null values and counts from `GET /api/facets`. Click any
-  project or tag pill in the detail pane to filter by it immediately.
+  populate exact non-null values and counts from `GET /api/facets` (all
+  distinct tags, no cap). Click any project or tag pill in the detail pane to
+  filter by it immediately.
 - **Sorting:** Newest first (default), Oldest first, Recently updated, Least
   recently updated, Kind (A–Z), Project (A–Z), ID (high → low / low → high),
   and **Relevance** when searching.
@@ -77,6 +80,10 @@ saving will do:
 - **Superseded or rejected entry:** `claim` and `rationale` inputs are locked
   to preserve history; only valid in-place `tags` and `project` updates are
   allowed.
+
+Clearing `rationale` or `project` and saving clears that field on the entry.
+Clearing `rationale` counts as a content change, so it creates a new
+revision; leaving a field unchanged preserves its existing value.
 
 ### Reject & Delete
 

@@ -1,89 +1,77 @@
 """Tests for the web UI static routes, security headers, Origin checks, and extended API."""
 
-from starlette.testclient import TestClient
 
-
-def _client(store, **kwargs):
-    from memstore.service import create_app
-
-    return TestClient(create_app(store, **kwargs), base_url="http://localhost")
-
-
-def test_health_auth_required_flag(store, monkeypatch):
+def test_health_auth_required_flag(_client, monkeypatch):
     monkeypatch.delenv("MEMORY_API_KEY", raising=False)
-    r_open = _client(store).get("/health")
+    r_open = _client().get("/health")
     assert r_open.status_code == 200
     assert r_open.json()["auth_required"] is False
 
     monkeypatch.setenv("MEMORY_API_KEY", "s3cret")
-    r_locked = _client(store).get("/health")
+    r_locked = _client().get("/health")
     assert r_locked.status_code == 200
     assert r_locked.json()["auth_required"] is True
 
 
-def test_api_list_sort_q_offset_total(tmp_path):
-    from memstore.service import create_app
-    from memstore.store import Store
-
+def test_api_list_sort_q_offset_total(store, monkeypatch, _client):
     calls = 0
+    real_embed = store.embed
 
-    def embed(text):
+    def counting(text):
         nonlocal calls
         calls += 1
-        return [0.1] * 8
+        return real_embed(text)
 
-    s = Store(tmp_path / "api_list.db", embed, dim=8)
-    try:
-        id1 = s.remember("Alpha note.", kind="fact", project="zeta", tags=["t1"])["id"]
-        id2 = s.remember("Beta note.", kind="decision", project="alpha", tags=["t2"])["id"]
-        id3 = s.remember("Gamma alpha.", kind="note", rationale="extra alpha context")["id"]
-        calls_before = calls
+    monkeypatch.setattr(store, "embed", counting)
 
-        c = TestClient(create_app(s), base_url="http://localhost")
-        r = c.post("/api/list", json={"limit": 2, "offset": 0, "sort": "id_asc"})
-        assert r.status_code == 200
-        body = r.json()
-        assert body["total"] == 3
-        assert body["next_cursor"] is None
-        assert [e["id"] for e in body["results"]] == [id1, id2]
+    id1 = store.remember("Alpha note.", kind="fact", project="zeta", tags=["t1"])["id"]
+    id2 = store.remember("Beta note.", kind="decision", project="alpha", tags=["t2"])["id"]
+    id3 = store.remember("Gamma alpha.", kind="note", rationale="extra alpha context")["id"]
+    calls_before = calls
 
-        r2 = c.post("/api/list", json={"limit": 2, "offset": 2, "sort": "id_asc"})
-        assert r2.status_code == 200
-        assert r2.json()["total"] == 3
-        assert [e["id"] for e in r2.json()["results"]] == [id3]
+    c = _client()
+    r = c.post("/api/list", json={"limit": 2, "offset": 0, "sort": "id_asc"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["total"] == 3
+    assert body["next_cursor"] is None
+    assert [e["id"] for e in body["results"]] == [id1, id2]
 
-        # Keyword search via FTS5 never calls the embedder.
-        rq = c.post("/api/list", json={"q": "alpha", "sort": "relevance"})
-        assert rq.status_code == 200
-        assert calls == calls_before
-        assert rq.json()["total"] == 2
-        assert rq.json()["next_cursor"] is None
-        assert {e["id"] for e in rq.json()["results"]} == {id1, id3}
+    r2 = c.post("/api/list", json={"limit": 2, "offset": 2, "sort": "id_asc"})
+    assert r2.status_code == 200
+    assert r2.json()["total"] == 3
+    assert [e["id"] for e in r2.json()["results"]] == [id3]
 
-        # Default cursor pagination still works and includes total.
-        rc = c.post("/api/list", json={"limit": 2})
-        assert rc.status_code == 200
-        assert rc.json()["total"] == 3
-        assert rc.json()["next_cursor"] is not None
+    # Keyword search via FTS5 never calls the embedder.
+    rq = c.post("/api/list", json={"q": "alpha", "sort": "relevance"})
+    assert rq.status_code == 200
+    assert calls == calls_before
+    assert rq.json()["total"] == 2
+    assert rq.json()["next_cursor"] is None
+    assert {e["id"] for e in rq.json()["results"]} == {id1, id3}
 
-        # Invalid arguments return 400.
-        for bad in (
-            {"sort": "nope"},
-            {"sort": 123},
-            {"sort": "relevance"},
-            {"offset": -1},
-            {"offset": True},
-            {"q": 123},
-            {"cursor": {"created_at": "2026-01-01T00:00:00+00:00", "id": 1}, "offset": 1},
-            {"cursor": {"created_at": "2026-01-01T00:00:00+00:00", "id": 1}, "sort": "id_asc"},
-            {"cursor": {"created_at": "2026-01-01T00:00:00+00:00", "id": 1}, "q": "alpha"},
-        ):
-            assert c.post("/api/list", json=bad).status_code == 400, f"expected 400 for {bad}"
-    finally:
-        s.close()
+    # Default cursor pagination still works and includes total.
+    rc = c.post("/api/list", json={"limit": 2})
+    assert rc.status_code == 200
+    assert rc.json()["total"] == 3
+    assert rc.json()["next_cursor"] is not None
+
+    # Invalid arguments return 400.
+    for bad in (
+        {"sort": "nope"},
+        {"sort": 123},
+        {"sort": "relevance"},
+        {"offset": -1},
+        {"offset": True},
+        {"q": 123},
+        {"cursor": {"created_at": "2026-01-01T00:00:00+00:00", "id": 1}, "offset": 1},
+        {"cursor": {"created_at": "2026-01-01T00:00:00+00:00", "id": 1}, "sort": "id_asc"},
+        {"cursor": {"created_at": "2026-01-01T00:00:00+00:00", "id": 1}, "q": "alpha"},
+    ):
+        assert c.post("/api/list", json=bad).status_code == 400, f"expected 400 for {bad}"
 
 
-def test_api_recall_extended_filters(store):
+def test_api_recall_extended_filters(_client, store):
     r1 = store.remember(
         "Browser filter alpha.",
         kind="decision",
@@ -102,7 +90,7 @@ def test_api_recall_extended_filters(store):
     )["id"]
     store.revise(r2, status="rejected")
 
-    c = _client(store)
+    c = _client()
     res = c.post(
         "/api/recall",
         json={
@@ -125,7 +113,7 @@ def test_api_recall_extended_filters(store):
     assert c.post("/api/recall", json={"query": "x", "status": 123}).status_code == 400
 
 
-def test_api_facets(store):
+def test_api_facets(_client, store):
     store.remember(
         "Facet entry.",
         kind="decision",
@@ -135,7 +123,7 @@ def test_api_facets(store):
         source_os="macos",
         tags=["ui"],
     )
-    r = _client(store).get("/api/facets")
+    r = _client().get("/api/facets")
     assert r.status_code == 200
     body = r.json()
     assert body["total"] == 1
@@ -148,16 +136,14 @@ def test_api_facets(store):
     assert body["tags"] == [{"value": "ui", "count": 1}]
 
 
-def test_browser_same_origin_post_allowed_and_cross_origin_blocked(store):
-    c = _client(store, allowed_hosts=["192.168.1.50", "192.168.1.50:*", "localhost", "localhost:*"])
+def test_browser_same_origin_post_allowed_and_cross_origin_blocked(_client):
+    c = _client(allowed_hosts=["192.168.1.50", "192.168.1.50:*", "localhost", "localhost:*"])
     r_ok = c.post("/api/list", json={}, headers={"Origin": "http://localhost:8787"})
     assert r_ok.status_code == 200
 
-    c_lan = TestClient(
-        __import__("memstore.service", fromlist=["create_app"]).create_app(
-            store, allowed_hosts=["192.168.1.50", "192.168.1.50:*"]
-        ),
+    c_lan = _client(
         base_url="http://192.168.1.50:8787",
+        allowed_hosts=["192.168.1.50", "192.168.1.50:*"],
     )
     assert c_lan.post("/api/list", json={}, headers={"Origin": "http://192.168.1.50:8787"}).status_code == 200
     assert c_lan.post("/api/list", json={}, headers={"Origin": "https://192.168.1.50:8787"}).status_code == 200
@@ -166,22 +152,13 @@ def test_browser_same_origin_post_allowed_and_cross_origin_blocked(store):
     assert r_bad.status_code == 403
 
 
-def test_static_ui_routes_and_security_headers(store, tmp_path, monkeypatch):
-    import memstore.service as svc
-
-    web_dir = tmp_path / "web"
+def test_static_ui_routes_and_security_headers(_client, web_dir):
     assets_dir = web_dir / "assets"
-    assets_dir.mkdir(parents=True)
-    (web_dir / "index.html").write_text("<!doctype html><html><body>ok</body></html>")
-    (web_dir / "theme-bootstrap.js").write_text("// theme")
-    (web_dir / "splash-wave-grid.js").write_text("// wave")
-    (web_dir / "favicon.svg").write_text("<svg></svg>")
     (assets_dir / "index-abc123.js").write_text("console.log('ok');")
     (assets_dir / "index-abc123.css").write_text("body{}")
     (assets_dir / "secret.py").write_text("nope")
-    monkeypatch.setattr(svc, "_WEB_DIR", web_dir)
 
-    c = _client(store)
+    c = _client()
     r = c.get("/")
     assert r.status_code == 200
     assert r.headers["content-type"].startswith("text/html")
@@ -224,8 +201,8 @@ def test_static_ui_routes_and_security_headers(store, tmp_path, monkeypatch):
     assert c.get("/assets/..%2findex.html").status_code == 404
 
 
-def test_api_revise_clear_semantics_and_source_agent(store):
-    c = _client(store)
+def test_api_revise_clear_semantics_and_source_agent(_client):
+    c = _client()
     rid = c.post(
         "/api/remember",
         json={
@@ -278,8 +255,8 @@ def test_api_revise_clear_semantics_and_source_agent(store):
     assert c.get(f"/api/entry/{rid2}").json()["source_agent"] == "pi"
 
 
-def test_api_recall_offset(store):
-    c = _client(store)
+def test_api_recall_offset(_client, store):
+    c = _client()
     for i in range(5):
         store.remember(f"offset probe entry {i}.")
     full = c.post("/api/recall", json={"query": "offset probe", "limit": 10}).json()
@@ -301,10 +278,10 @@ def test_api_recall_offset(store):
         )
 
 
-def test_unbuilt_ui_returns_503(store, tmp_path, monkeypatch):
+def test_unbuilt_ui_returns_503(_client, tmp_path, monkeypatch):
     import memstore.service as svc
 
     monkeypatch.setattr(svc, "_WEB_DIR", tmp_path / "missing")
-    r = _client(store).get("/")
+    r = _client().get("/")
     assert r.status_code == 503
     assert "pnpm --dir web build" in r.json()["error"]

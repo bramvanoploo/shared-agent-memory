@@ -59,9 +59,9 @@ mode and optional `MEMORY_API_KEY` login gating.
 
 - **Zero runtime overhead:** compiled Svelte 5 static assets served directly
   from the existing server (no Node.js at runtime).
-- **Hybrid + keyword search:** hybrid semantic search runs on explicit submit;
-  browsing, filtering, sorting, and keyword-only search stay on SQLite and
-  never wake `memory-embed`.
+- **Hybrid + keyword search:** hybrid semantic search runs only on explicit
+  submit; browsing, filtering, sorting, changing filters under an active
+  query, and keyword-only search stay on SQLite and never wake `memory-embed`.
 - **Safe editing & optional auth:** client-side Zod validation mirrors backend
   limits, live banners warn when edits create a new revision, and sign-in /
   sign-out controls appear only when `MEMORY_API_KEY` is configured.
@@ -305,9 +305,9 @@ set `EMBED_URL` to it, dropping the `memory-embed` service — see
 uv sync
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
-pnpm --dir web test      # 20 unit tests
-pnpm --dir web test:e2e  # 4 Playwright E2E tests
-uv run pytest            # 163 tests
+pnpm --dir web test      # 27 unit tests
+pnpm --dir web test:e2e  # 8 Playwright E2E tests (Chromium; CI runs them too)
+uv run pytest            # 171 tests
 ```
 
 ## License

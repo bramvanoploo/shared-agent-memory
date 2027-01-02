@@ -1,30 +1,22 @@
 """Optional bearer-token auth: MEMORY_API_KEY env var, read when the app is built."""
 
-from starlette.testclient import TestClient
 
-
-def client(store, **kwargs):
-    from memstore.service import create_app
-
-    return TestClient(create_app(store, **kwargs), base_url="http://localhost")
-
-
-def test_open_by_default(store, monkeypatch):
+def test_open_by_default(_client, monkeypatch):
     """No MEMORY_API_KEY: everything works without auth (the existing LAN behavior)."""
     monkeypatch.delenv("MEMORY_API_KEY", raising=False)
-    c = client(store)
+    c = _client()
     assert c.post("/api/remember", json={"claim": "open access."}).status_code == 200
 
 
-def test_empty_key_means_open(store, monkeypatch):
+def test_empty_key_means_open(_client, monkeypatch):
     monkeypatch.setenv("MEMORY_API_KEY", "")
-    c = client(store)
+    c = _client()
     assert c.post("/api/remember", json={"claim": "empty key."}).status_code == 200
 
 
-def test_key_required_when_set(store, monkeypatch):
+def test_key_required_when_set(_client, monkeypatch):
     monkeypatch.setenv("MEMORY_API_KEY", "s3cret")
-    c = client(store)
+    c = _client()
     # /health stays open so container healthchecks don't need the key
     assert c.get("/health").status_code == 200
     body = {"claim": "locked away."}
@@ -37,9 +29,9 @@ def test_key_required_when_set(store, monkeypatch):
     assert r.status_code == 200 and r.json()["status"] == "active"
 
 
-def test_key_guards_every_other_route(store, monkeypatch):
+def test_key_guards_every_other_route(_client, monkeypatch):
     monkeypatch.setenv("MEMORY_API_KEY", "s3cret")
-    c = client(store)
+    c = _client()
     assert c.get("/api/export").status_code == 401
     assert c.get("/api/entry/1").status_code == 401
     assert c.post("/api/list", json={}).status_code == 401
@@ -50,22 +42,13 @@ def test_key_guards_every_other_route(store, monkeypatch):
     assert c.get("/mcp").status_code == 401
 
 
-def test_api_key_allows_ui_shell_but_guards_facets_and_api(store, monkeypatch, tmp_path):
-    import memstore.service as svc
-
-    web_dir = tmp_path / "web"
+def test_api_key_allows_ui_shell_but_guards_facets_and_api(_client, monkeypatch, web_dir):
     assets_dir = web_dir / "assets"
-    assets_dir.mkdir(parents=True)
-    (web_dir / "index.html").write_text("<html></html>")
-    (web_dir / "theme-bootstrap.js").write_text("// theme")
-    (web_dir / "splash-wave-grid.js").write_text("// wave")
-    (web_dir / "favicon.svg").write_text("<svg></svg>")
     (assets_dir / "app-hash.js").write_text("// app")
     (assets_dir / "app-hash.css").write_text("body{}")
-    monkeypatch.setattr(svc, "_WEB_DIR", web_dir)
 
     monkeypatch.setenv("MEMORY_API_KEY", "s3cret")
-    c = client(store)
+    c = _client()
     # Empty static UI shell and allowlisted assets load unauthenticated.
     for path in (
         "/",
