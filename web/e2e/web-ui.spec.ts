@@ -60,6 +60,14 @@ test.describe('shared-agent-memory web UI (open mode)', () => {
     await page.locator('#search-input').fill('RAM');
     await page.getByTestId('search-submit').click();
     await expect(page.getByTestId('results-meta')).toContainText('hybrid match');
+    const hybridNext = page.getByTestId('hybrid-pagination').getByRole('button', { name: 'Next' });
+    await expect(hybridNext).toBeDisabled();
+
+    // Changing a filter with an active hybrid query switches to keyword results
+    // instead of re-running recall (no embedder wake).
+    await selectOption(page, 'filter-project', /shared-agent-memory/);
+    await expect(page.getByTestId('results-meta')).toHaveText('Showing 1–1 of 1');
+    await expect(page.locator('#search-mode')).toContainText('Keyword only');
 
     // Theme toggle flips html.dark class.
     const initiallyDark = await page.locator('html').evaluate((el) => el.classList.contains('dark'));
@@ -139,6 +147,50 @@ test.describe('shared-agent-memory web UI (open mode)', () => {
     await page.getByTestId('confirm-action-btn').click();
     await expect(page.getByTestId('confirm-modal')).toBeHidden();
     await expect(page.getByTestId('detail-panel')).toHaveCount(0);
+  });
+
+  test('401 after open-mode boot clears private state and re-prompts for API key', async ({
+    page,
+  }) => {
+    await page.goto(OPEN_URL);
+    await expect(page.getByTestId('entry-list')).toBeVisible();
+    let reject = false;
+    await page.route('**/api/list', async (route) => {
+      if (!reject) return route.continue();
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'unauthorized' }),
+      });
+    });
+    reject = true;
+    await selectOption(page, 'filter-status', 'All statuses');
+    await expect(page.getByTestId('auth-gate')).toBeVisible();
+    await expect(page.getByTestId('entry-list')).toHaveCount(0);
+  });
+
+  test('copy claim falls back to execCommand when Clipboard API is unavailable and shows toast', async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+      const orig = document.execCommand?.bind(document);
+      document.execCommand = (command: string) => {
+        if (command === 'copy') {
+          (window as unknown as { __legacyCopy?: boolean }).__legacyCopy = true;
+          return true;
+        }
+        return orig ? orig(command) : false;
+      };
+    });
+    await page.goto(OPEN_URL);
+    await page.locator('[data-entry-id="3"]').click();
+    await expect(page.getByTestId('detail-panel')).toBeVisible();
+    await page.getByTitle('Copy claim').click();
+    await expect(page.getByRole('status').filter({ hasText: 'Copied' })).toBeVisible();
+    expect(
+      await page.evaluate(() => (window as unknown as { __legacyCopy?: boolean }).__legacyCopy),
+    ).toBe(true);
   });
 
   test('mobile viewport 390x844 has no horizontal overflow and opens detail dialog', async ({

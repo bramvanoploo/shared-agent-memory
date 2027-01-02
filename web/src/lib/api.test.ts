@@ -52,6 +52,19 @@ describe('createApiClient', () => {
     expect(onUnauthorized).not.toHaveBeenCalled();
   });
 
+  it('forwards offset to /api/recall', async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ results: [] }));
+    const api = createApiClient({ getApiKey: () => '', fetchImpl });
+    await api.recall({ query: 'ram', limit: 50, offset: 50, status: 'active' });
+    const [path, init] = fetchImpl.mock.calls[0] as [string, RequestInit];
+    expect(path).toBe('/api/recall');
+    expect(JSON.parse(init.body as string)).toMatchObject({
+      query: 'ram',
+      limit: 50,
+      offset: 50,
+    });
+  });
+
   it('throws EmbedderUnavailableError on 503', async () => {
     const fetchImpl = vi.fn().mockResolvedValue(jsonResponse({ error: 'embedder unavailable' }, 503));
     const api = createApiClient({ getApiKey: () => '', fetchImpl });

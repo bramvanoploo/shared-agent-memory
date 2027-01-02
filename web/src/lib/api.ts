@@ -58,6 +58,7 @@ export interface ListParams {
 export interface RecallParams {
   query: string;
   limit: number;
+  offset?: number;
   status: StatusFilter;
   kind?: string;
   project?: string;

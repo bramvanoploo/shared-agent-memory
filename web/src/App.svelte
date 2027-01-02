@@ -47,6 +47,7 @@
 
   const API_KEY_STORAGE = 'sam_api_key';
   const PAGE_SIZE = 25;
+  const HYBRID_PAGE_SIZE = 50;
 
   function readSavedKey(): string {
     try {
@@ -90,6 +91,7 @@
   let sinceFilter = $state('');
   let sortOption = $state<SortOption>('created_desc');
   let page = $state(0);
+  let hybridOffset = $state(0);
 
   // Data state.
   let facets = $state<FacetsResponse | null>(null);
@@ -149,7 +151,9 @@
     selectedEntry = null;
     mobileDetailOpen = false;
     formOpen = false;
+    formEntry = null;
     confirmOpen = false;
+    toasts = [];
     banner = null;
   }
 
@@ -157,6 +161,7 @@
     const hadKey = Boolean(apiKey);
     apiKey = '';
     writeSavedKey(null);
+    authRequired = true;
     authenticated = false;
     clearPrivateState();
     authError = null;
@@ -167,11 +172,7 @@
 
   const api = createApiClient({
     getApiKey: () => apiKey,
-    onUnauthorized: () => {
-      if (authRequired) {
-        handleUnauthorized();
-      }
-    },
+    onUnauthorized: handleUnauthorized,
   });
 
   // Derived dropdown options.
@@ -254,9 +255,7 @@
           searchDraft = '';
           activeQuery = '';
           if (sortOption === 'relevance') sortOption = 'created_desc';
-          page = 0;
-          hybridCache = null;
-          void fetchEntries();
+          onFilterChange();
         },
       });
     }
@@ -266,8 +265,7 @@
         label: `Status: ${statusFilter}`,
         clear: () => {
           statusFilter = 'active';
-          page = 0;
-          void fetchEntries();
+          onFilterChange();
         },
       });
     }
@@ -287,8 +285,7 @@
           label: `${label}: ${value}`,
           clear: () => {
             reset();
-            page = 0;
-            void fetchEntries();
+            onFilterChange();
           },
         });
       }
@@ -370,7 +367,7 @@
     try {
       if (hybrid) {
         const res = await api.recall(
-          { query: trimmed, limit: 50, ...filterParams() },
+          { query: trimmed, limit: HYBRID_PAGE_SIZE, offset: hybridOffset, ...filterParams() },
           controller.signal,
         );
         hybridCache = res.results;
@@ -471,6 +468,7 @@
     const hadQuery = Boolean(activeQuery.trim());
     activeQuery = searchDraft;
     page = 0;
+    hybridOffset = 0;
     hybridCache = null;
     if (activeQuery.trim() && !hadQuery) {
       sortOption = 'relevance';
@@ -484,6 +482,7 @@
     searchDraft = '';
     activeQuery = '';
     page = 0;
+    hybridOffset = 0;
     hybridCache = null;
     if (sortOption === 'relevance') sortOption = 'created_desc';
     searchInputRef?.focus();
@@ -503,6 +502,7 @@
     sinceFilter = '';
     sortOption = 'created_desc';
     page = 0;
+    hybridOffset = 0;
     hybridCache = null;
     banner = null;
     void fetchEntries();
@@ -510,17 +510,17 @@
 
   function onFilterChange() {
     page = 0;
+    hybridOffset = 0;
     hybridCache = null;
+    if (activeQuery.trim()) searchMode = 'keyword';
     void fetchEntries();
   }
 
   function applyQuickFilter(kind: 'project' | 'tag', value: string) {
     if (kind === 'project') projectFilter = value;
     else tagFilter = value;
-    page = 0;
-    hybridCache = null;
     mobileDetailOpen = false;
-    void fetchEntries();
+    onFilterChange();
   }
 
   // Auth handlers.
@@ -825,7 +825,13 @@
             options={searchModeOptions}
             bind:value={searchMode}
             onchange={() => {
-              if (activeQuery.trim()) onFilterChange();
+              if (!activeQuery.trim()) return;
+              if (searchMode === 'keyword') {
+                onFilterChange();
+              } else {
+                page = 0;
+                hybridOffset = 0;
+              }
             }}
           />
 
@@ -979,6 +985,8 @@
                 size="sm"
                 onclick={() => {
                   searchMode = 'keyword';
+                  page = 0;
+                  hybridOffset = 0;
                   void fetchEntries();
                 }}
               >
@@ -1114,7 +1122,43 @@
               {/each}
             </div>
 
-            {#if !isHybridResults && totalPages > 1}
+            {#if isHybridResults}
+              <nav
+                class="flex items-center justify-between pt-2"
+                aria-label="Hybrid result pagination"
+                data-testid="hybrid-pagination"
+              >
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={hybridOffset === 0}
+                  onclick={() => {
+                    hybridOffset = Math.max(0, hybridOffset - HYBRID_PAGE_SIZE);
+                    void fetchEntries();
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                >
+                  <ChevronLeft class="size-3.5" />
+                  <span>Previous</span>
+                </Button>
+                <span class="text-[11px] text-muted-foreground">
+                  Match page {Math.floor(hybridOffset / HYBRID_PAGE_SIZE) + 1}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={entries.length < HYBRID_PAGE_SIZE}
+                  onclick={() => {
+                    hybridOffset += HYBRID_PAGE_SIZE;
+                    void fetchEntries();
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                >
+                  <span>Next</span>
+                  <ChevronRight class="size-3.5" />
+                </Button>
+              </nav>
+            {:else if totalPages > 1}
               <nav class="flex items-center justify-between pt-2" aria-label="Pagination">
                 <Button
                   variant="outline"
@@ -1164,6 +1208,7 @@
                 onedit={openEditModal}
                 onreject={openRejectModal}
                 ondelete={openDeleteModal}
+                ontoast={pushToast}
               />
             {:else}
               <div class="flex flex-col items-center gap-2 py-12 text-center">
@@ -1220,6 +1265,7 @@
                 mobileDetailOpen = false;
                 openDeleteModal(e);
               }}
+              ontoast={pushToast}
             />
           {/if}
         </div>

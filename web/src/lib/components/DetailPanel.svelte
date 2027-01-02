@@ -2,7 +2,7 @@
   import { Ban, Check, Copy, GitBranch, Pencil, Trash2 } from '@lucide/svelte';
   import Badge from './ui/Badge.svelte';
   import Button from './ui/Button.svelte';
-  import type { MemoryEntry } from '$lib/types';
+  import type { MemoryEntry, ToastMessage } from '$lib/types';
   import { formatDateShort, formatDateTime } from '$lib/utils';
 
   type Props = {
@@ -13,6 +13,7 @@
     onedit: (entry: MemoryEntry) => void;
     onreject: (entry: MemoryEntry) => void;
     ondelete: (entry: MemoryEntry) => void;
+    ontoast: (toast: Omit<ToastMessage, 'id'>) => void;
   };
 
   let {
@@ -23,6 +24,7 @@
     onedit,
     onreject,
     ondelete,
+    ontoast,
   }: Props = $props();
 
   let copied = $state(false);
@@ -33,16 +35,48 @@
     return 'destructive';
   }
 
-  async function copyClaim() {
+  function legacyCopy(text: string): boolean {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.top = '-9999px';
+    document.body.appendChild(textarea);
+    textarea.select();
+    let ok = false;
     try {
-      await navigator.clipboard.writeText(entry.claim);
-      copied = true;
-      setTimeout(() => {
-        copied = false;
-      }, 1500);
+      ok = document.execCommand('copy');
     } catch {
-      // Clipboard blocked in non-HTTPS contexts.
+      ok = false;
     }
+    textarea.remove();
+    return ok;
+  }
+
+  async function copyClaim() {
+    let ok = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(entry.claim);
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    }
+    if (!ok) ok = legacyCopy(entry.claim);
+    if (!ok) {
+      ontoast({
+        title: 'Copy failed',
+        description: 'Clipboard access is unavailable in this browser.',
+        variant: 'destructive',
+      });
+      return;
+    }
+    copied = true;
+    setTimeout(() => {
+      copied = false;
+    }, 1500);
+    ontoast({ title: 'Copied claim to clipboard', variant: 'success' });
   }
 
   const osLabel = $derived(
