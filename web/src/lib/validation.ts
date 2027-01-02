@@ -50,21 +50,40 @@ export const tagsArraySchema = z
     return out;
   });
 
+const claimField = z
+  .string()
+  .refine((v) => v.trim().length > 0, 'Claim is required')
+  .refine(
+    (v) => v.length <= MAX_CLAIM_CHARS,
+    `Claim must be at most ${MAX_CLAIM_CHARS.toLocaleString()} characters`,
+  );
+
+const rationaleField = z
+  .string()
+  .refine(
+    (v) => v.length <= MAX_RATIONALE_CHARS,
+    `Rationale must be at most ${MAX_RATIONALE_CHARS.toLocaleString()} characters`,
+  );
+
+const projectField = z
+  .string()
+  .refine(
+    (v) => v.trim().length <= MAX_META_CHARS,
+    `Project must be at most ${MAX_META_CHARS} characters`,
+  )
+  .transform((v) => v.trim());
+
+const sourceAgentField = z
+  .string()
+  .refine(
+    (v) => v.trim().length <= MAX_META_CHARS,
+    `Agent must be at most ${MAX_META_CHARS} characters`,
+  )
+  .transform((v) => v.trim());
+
 export const createEntrySchema = z.object({
-  claim: z
-    .string()
-    .refine((v) => v.trim().length > 0, 'Claim is required')
-    .refine(
-      (v) => v.length <= MAX_CLAIM_CHARS,
-      `Claim must be at most ${MAX_CLAIM_CHARS.toLocaleString()} characters`,
-    ),
-  rationale: z
-    .string()
-    .refine(
-      (v) => v.length <= MAX_RATIONALE_CHARS,
-      `Rationale must be at most ${MAX_RATIONALE_CHARS.toLocaleString()} characters`,
-    )
-    .optional(),
+  claim: claimField,
+  rationale: rationaleField.optional(),
   kind: z
     .string()
     .refine((v) => v.trim().length > 0, 'Kind is required')
@@ -73,24 +92,20 @@ export const createEntrySchema = z.object({
       `Kind must be at most ${MAX_KIND_CHARS} characters`,
     )
     .transform((v) => v.trim()),
-  project: z
-    .string()
-    .refine(
-      (v) => v.trim().length <= MAX_META_CHARS,
-      `Project must be at most ${MAX_META_CHARS} characters`,
-    )
-    .transform((v) => v.trim())
-    .optional(),
-  source_agent: z
-    .string()
-    .refine(
-      (v) => v.trim().length <= MAX_META_CHARS,
-      `Agent must be at most ${MAX_META_CHARS} characters`,
-    )
-    .transform((v) => v.trim())
-    .optional(),
+  project: projectField.optional(),
+  source_agent: sourceAgentField.optional(),
   tags: tagsArraySchema,
 });
+
+export function contentChanges(
+  original: { claim: string; rationale: string | null },
+  next: { claim: string; rationale?: string | null },
+): boolean {
+  const claimChanged = normalizeClaim(next.claim) !== normalizeClaim(original.claim);
+  const nextRat = (next.rationale ?? '').trim() || null;
+  const origRat = (original.rationale ?? '').trim() || null;
+  return claimChanged || nextRat !== origRat;
+}
 
 export function buildReviseSchema(original: {
   status: EntryStatus;
@@ -99,36 +114,15 @@ export function buildReviseSchema(original: {
 }) {
   return z
     .object({
-      claim: z
-        .string()
-        .refine((v) => v.trim().length > 0, 'Claim is required')
-        .refine(
-          (v) => v.length <= MAX_CLAIM_CHARS,
-          `Claim must be at most ${MAX_CLAIM_CHARS.toLocaleString()} characters`,
-        ),
-      rationale: z
-        .string()
-        .refine(
-          (v) => v.length <= MAX_RATIONALE_CHARS,
-          `Rationale must be at most ${MAX_RATIONALE_CHARS.toLocaleString()} characters`,
-        )
-        .optional(),
-      project: z
-        .string()
-        .refine(
-          (v) => v.trim().length <= MAX_META_CHARS,
-          `Project must be at most ${MAX_META_CHARS} characters`,
-        )
-        .transform((v) => v.trim())
-        .optional(),
+      claim: claimField,
+      rationale: rationaleField.optional(),
+      project: projectField.optional(),
+      source_agent: sourceAgentField.optional(),
       tags: tagsArraySchema,
     })
     .superRefine((data, ctx) => {
-      const claimChanged = normalizeClaim(data.claim) !== normalizeClaim(original.claim);
-      const rationaleVal = (data.rationale ?? '').trim() || null;
-      const origRationale = (original.rationale ?? '').trim() || null;
-      const rationaleChanged = rationaleVal !== origRationale;
-      if (original.status !== 'active' && (claimChanged || rationaleChanged)) {
+      if (original.status !== 'active' && contentChanges(original, data)) {
+        const claimChanged = normalizeClaim(data.claim) !== normalizeClaim(original.claim);
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: [claimChanged ? 'claim' : 'rationale'],
@@ -140,12 +134,18 @@ export function buildReviseSchema(original: {
 
 export function isContentRevision(
   original: { claim: string; rationale: string | null },
-  next: { claim: string; rationale: string },
+  next: { claim: string; rationale?: string | null },
 ): boolean {
-  const claimChanged = normalizeClaim(next.claim) !== normalizeClaim(original.claim);
-  const nextRat = next.rationale.trim() || null;
-  const origRat = (original.rationale ?? '').trim() || null;
-  return claimChanged || nextRat !== origRat;
+  return contentChanges(original, next);
+}
+
+export function parseErrors(parsed: { error: z.ZodError }): Record<string, string> {
+  const errs: Record<string, string> = {};
+  for (const issue of parsed.error.issues) {
+    const key = String(issue.path[0] ?? 'form');
+    if (!errs[key]) errs[key] = issue.message;
+  }
+  return errs;
 }
 
 export const searchQuerySchema = z

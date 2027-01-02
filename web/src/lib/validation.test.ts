@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   buildReviseSchema,
+  contentChanges,
   createEntrySchema,
   isContentRevision,
+  parseErrors,
   MAX_CLAIM_CHARS,
   MAX_KIND_CHARS,
   MAX_META_CHARS,
@@ -130,6 +132,48 @@ describe('revise schema & content revision detection', () => {
         { claim: 'Use SQLite.', rationale: null },
         { claim: 'Use SQLite.', rationale: 'Added why' },
       ),
+    ).toBe(true);
+  });
+
+  it('detects clearing rationale as a content change', () => {
+    expect(contentChanges({ claim: 'Use SQLite.', rationale: 'Fast' }, { claim: 'Use SQLite.', rationale: '' })).toBe(true);
+    expect(isContentRevision({ claim: 'Use SQLite.', rationale: 'Fast' }, { claim: 'Use SQLite.', rationale: '' })).toBe(true);
+  });
+
+  it('ignores whitespace-only differences in contentChanges', () => {
+    expect(
+      contentChanges(
+        { claim: 'Use SQLite.', rationale: 'Fast' },
+        { claim: '  use   sqlite. ', rationale: '  Fast  ' },
+      ),
+    ).toBe(false);
+  });
+
+  it('rejects source_agent longer than MAX_META_CHARS on edit', () => {
+    const schema = buildReviseSchema({
+      status: 'active',
+      claim: 'Original claim.',
+      rationale: 'Original why.',
+    });
+    const bad = schema.safeParse({
+      claim: 'Original claim.',
+      rationale: 'Original why.',
+      tags: [],
+      source_agent: 'a'.repeat(MAX_META_CHARS + 1),
+    });
+    expect(bad.success).toBe(false);
+    if (!bad.success) {
+      expect(parseErrors(bad).source_agent).toBe(
+        `Agent must be at most ${MAX_META_CHARS} characters`,
+      );
+    }
+    expect(
+      schema.safeParse({
+        claim: 'Original claim.',
+        rationale: 'Original why.',
+        tags: [],
+        source_agent: 'a'.repeat(MAX_META_CHARS),
+      }).success,
     ).toBe(true);
   });
 

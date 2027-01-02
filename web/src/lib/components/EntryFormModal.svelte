@@ -16,6 +16,7 @@
     MAX_META_CHARS,
     MAX_RATIONALE_CHARS,
     MAX_TAGS,
+    parseErrors,
     validateTag,
   } from '$lib/validation';
   import { ApiError, EmbedderUnavailableError, type ApiClient } from '$lib/api';
@@ -168,12 +169,7 @@
           tags,
         });
         if (!parsed.success) {
-          const errs: Record<string, string> = {};
-          for (const issue of parsed.error.issues) {
-            const key = String(issue.path[0] ?? 'form');
-            if (!errs[key]) errs[key] = issue.message;
-          }
-          fieldErrors = errs;
+          fieldErrors = parseErrors(parsed);
           return;
         }
         const res = await api.remember({
@@ -192,28 +188,27 @@
           claim: entry.claim,
           rationale: entry.rationale,
         });
-        const parsed = schema.safeParse({ claim, rationale, project, tags });
+        const parsed = schema.safeParse({
+          claim,
+          rationale,
+          project,
+          source_agent: sourceAgent,
+          tags,
+        });
         if (!parsed.success) {
-          const errs: Record<string, string> = {};
-          for (const issue of parsed.error.issues) {
-            const key = String(issue.path[0] ?? 'form');
-            if (!errs[key]) errs[key] = issue.message;
-          }
-          fieldErrors = errs;
+          fieldErrors = parseErrors(parsed);
           return;
         }
         const creatingRevision = willCreateRevision;
         const payload: Parameters<ApiClient['revise']>[0] = {
           id: entry.id,
           tags: parsed.data.tags,
-          source_agent: sourceAgent.trim() || 'web-ui',
+          source_agent: parsed.data.source_agent || 'web-ui',
+          project: parsed.data.project || null,
         };
         if (creatingRevision) {
           payload.claim = parsed.data.claim.trim();
           payload.rationale = parsed.data.rationale?.trim() || null;
-        }
-        if (parsed.data.project && parsed.data.project !== (entry.project ?? '')) {
-          payload.project = parsed.data.project;
         }
         const res = await api.revise(payload);
         open = false;
@@ -338,6 +333,9 @@
               rows={3}
               aria-invalid={fieldErrors.rationale ? 'true' : undefined}
             />
+            {#if mode === 'edit'}
+              <p class="text-[11px] text-muted-foreground">Blank clears the rationale.</p>
+            {/if}
             {#if fieldErrors.rationale}
               <p class="text-[11px] text-destructive" role="alert" data-testid="error-rationale">
                 {fieldErrors.rationale}
@@ -407,10 +405,8 @@
                   {/each}
                 </div>
               {/if}
-              {#if mode === 'edit' && entry?.project}
-                <p class="text-[11px] text-muted-foreground">
-                  Leaving project blank keeps <span class="font-medium">{entry.project}</span>.
-                </p>
+              {#if mode === 'edit'}
+                <p class="text-[11px] text-muted-foreground">Blank clears the project.</p>
               {/if}
               {#if fieldErrors.project}
                 <p class="text-[11px] text-destructive" role="alert" data-testid="error-project">
@@ -484,7 +480,7 @@
               bind:value={sourceAgent}
               disabled={submitting}
               placeholder="web-ui"
-              maxlength={MAX_META_CHARS + 5}
+              maxlength={MAX_META_CHARS}
               aria-invalid={fieldErrors.source_agent ? 'true' : undefined}
             />
             {#if fieldErrors.source_agent}
