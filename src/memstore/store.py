@@ -1186,7 +1186,8 @@ class Store:
                 return []  # empty store: don't wake the embedder for nothing
         # Embed outside the lock (see remember).
         qvec = self._embed_checked(query)
-        pool = max(50, (offset + limit) * 4)
+        # sqlite-vec rejects k > 4096; larger offsets just slice past the pool to [].
+        pool = min(4096, max(50, (offset + limit) * 4))
         entry_clauses: list[str] = []
         entry_params: list = []
         if effective_status != "all":

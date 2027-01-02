@@ -1941,5 +1941,6 @@ def test_recall_offset_pages_disjointly(store):
 
     assert store.recall("paged token", offset=len(full_ids)) == []
     assert store.recall("paged token", offset=100) == []
+    assert store.recall("paged token", offset=5000) == []
     with pytest.raises(ValueError):
         store.recall("paged token", offset=-1)
