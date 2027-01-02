@@ -910,20 +910,29 @@ def test_concurrent_dedup_recheck_fills_fields_and_renames_mirror(tmp_path):
     """Recheck-after-embed dedup hit that fills rationale+project: re-embeds the
     entry and renames its mirror file (the paths only a race can reach).
 
-    The "seeder" thread embeds fast and wins the insert (NULL project, no
-    rationale); the "filler" thread embeds slower, so both its checks miss the
-    pre-insert state and its recheck finds the seeder's row and fills both."""
+    The "seeder" thread embeds first-call-slow and wins the insert (NULL
+    project, no rationale); the "filler" thread sleeps longer, so both its
+    checks miss the pre-insert state and its recheck finds the seeder's row
+    and fills both fields. Sleeps are generous (400 ms between each ordering
+    constraint) so thread-scheduling jitter cannot flip the path; assertions
+    hold on either interleaving, the margins only guard which paths get hit."""
     import threading
     import time
 
     from memstore.store import Store
 
+    seen: set[str] = set()
+    seen_lock = threading.Lock()
+
     def embed(text):
         name = threading.current_thread().name
-        if name == "seeder":
-            time.sleep(0.15)
-        elif name == "filler":
-            time.sleep(0.3)
+        with seen_lock:
+            first = name not in seen
+            seen.add(name)
+        if first and name == "seeder":
+            time.sleep(0.4)
+        elif first and name == "filler":
+            time.sleep(0.8)
         return [0.1] * 8
 
     mir = tmp_path / "racefill"
