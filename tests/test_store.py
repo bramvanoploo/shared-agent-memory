@@ -1637,3 +1637,248 @@ def test_old_content_hash_index_removed(tmp_path):
         assert "idx_entries_active_content_hash" in indexes
     finally:
         s.close()
+
+
+def test_list_entries_sorting(store):
+    a = store.remember("Alpha entry.", kind="fact", project="zeta")["id"]
+    b = store.remember("Beta entry.", kind="decision", project=None)["id"]
+    c = store.remember("Gamma entry.", kind="note", project="Alpha")["id"]
+
+    # Set deterministic distinct timestamps so sort checks are unambiguous.
+    store.db.execute(
+        "UPDATE entries SET created_at = '2026-01-01T00:00:00+00:00', updated_at = '2026-01-03T00:00:00+00:00' WHERE id = ?",
+        (a,),
+    )
+    store.db.execute(
+        "UPDATE entries SET created_at = '2026-01-02T00:00:00+00:00', updated_at = '2026-01-01T00:00:00+00:00' WHERE id = ?",
+        (b,),
+    )
+    store.db.execute(
+        "UPDATE entries SET created_at = '2026-01-03T00:00:00+00:00', updated_at = '2026-01-02T00:00:00+00:00' WHERE id = ?",
+        (c,),
+    )
+    store.db.commit()
+
+    assert [e["id"] for e in store.list_entries()] == [c, b, a]
+    assert [e["id"] for e in store.list_entries(sort="created_desc")] == [c, b, a]
+    assert [e["id"] for e in store.list_entries(sort="created_asc")] == [a, b, c]
+    assert [e["id"] for e in store.list_entries(sort="updated_desc")] == [a, c, b]
+    assert [e["id"] for e in store.list_entries(sort="updated_asc")] == [b, c, a]
+    assert [e["id"] for e in store.list_entries(sort="id_desc")] == [c, b, a]
+    assert [e["id"] for e in store.list_entries(sort="id_asc")] == [a, b, c]
+    assert [e["id"] for e in store.list_entries(sort="kind_asc")] == [b, a, c]
+    # NULL projects sort last; case-insensitive alpha order before that.
+    assert [e["id"] for e in store.list_entries(sort="project_asc")] == [c, a, b]
+
+    with pytest.raises(ValueError, match="sort"):
+        store.list_entries(sort="bogus")
+
+
+def test_list_entries_keyword_q_and_relevance(tmp_path):
+    from memstore.store import Store
+
+    calls = 0
+
+    def embed(text):
+        nonlocal calls
+        calls += 1
+        return [0.1] * 8
+
+    s = Store(tmp_path / "kw.db", embed, dim=8)
+    try:
+        r_rat = s.remember("Use SQLite.", rationale="Qdrant uses too much memory")
+        r_claim = s.remember("Qdrant memory footprint.", rationale="benchmark note")
+        r_other = s.remember("Deploy on homelab.", rationale="compose stack")
+        calls_before = calls
+
+        # Keyword search must never call the embedder.
+        hits_rel = s.list_entries(q="qdr mem", sort="relevance")
+        assert calls == calls_before
+        assert [e["id"] for e in hits_rel] == [r_claim["id"], r_rat["id"]]
+
+        # Default sort with q still orders newest first; whitespace q is ignored.
+        hits_default = s.list_entries(q="qdrant")
+        assert {e["id"] for e in hits_default} == {r_claim["id"], r_rat["id"]}
+        assert len(s.list_entries(q="   ")) == 3
+
+        # Punctuation-only query safely returns empty rather than FTS syntax error.
+        assert s.list_entries(q="???") == []
+        assert s.list_entries_page(q="???") == ([], 0)
+        assert s.list_entries_page(q="???", sort="relevance") == ([], 0)
+
+        # sort='relevance' requires a non-empty q.
+        with pytest.raises(ValueError, match="relevance"):
+            s.list_entries(sort="relevance")
+        with pytest.raises(ValueError, match="relevance"):
+            s.list_entries(q="   ", sort="relevance")
+
+        # Keep r_other referenced.
+        assert r_other["id"] not in {e["id"] for e in hits_rel}
+    finally:
+        s.close()
+
+
+def test_list_entries_offset_and_total(store):
+    ids = [store.remember(f"Offset item {i}.", kind="fact")["id"] for i in range(5)]
+    rows, total = store.list_entries_page(limit=2, offset=0, sort="id_asc")
+    assert total == 5
+    assert [e["id"] for e in rows] == ids[:2]
+
+    rows2, total2 = store.list_entries_page(limit=2, offset=2, sort="id_asc")
+    assert total2 == 5
+    assert [e["id"] for e in rows2] == ids[2:4]
+
+    rows3, total3 = store.list_entries_page(limit=2, offset=10, sort="id_asc")
+    assert total3 == 5
+    assert rows3 == []
+
+    # Invalid offset values.
+    for bad in (-1, True, "0"):
+        with pytest.raises(ValueError, match="offset"):
+            store.list_entries(offset=bad)
+
+    # Disallowed cursor combinations.
+    cursor = (store.get(ids[-1])["created_at"], ids[-1])
+    with pytest.raises(ValueError, match="cursor"):
+        store.list_entries(cursor=cursor, offset=1)
+    with pytest.raises(ValueError, match="cursor"):
+        store.list_entries(cursor=cursor, sort="id_asc")
+    with pytest.raises(ValueError, match="cursor"):
+        store.list_entries(cursor=cursor, q="Offset")
+
+
+def test_recall_extended_filters(tmp_path):
+    from memstore.store import Store
+
+    def embed(text):
+        return [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+    s = Store(tmp_path / "rec_ext.db", embed, dim=8)
+    try:
+        r1 = s.remember(
+            "Filter target alpha.",
+            kind="decision",
+            source_agent="opencode",
+            source_host="nas",
+            source_os="linux",
+            project="proj-a",
+            tags=["t1"],
+        )["id"]
+        r2 = s.remember(
+            "Filter target beta.",
+            kind="fact",
+            source_agent="antigravity",
+            source_host="mbp",
+            source_os="macos",
+            project="proj-b",
+            tags=["t2"],
+        )["id"]
+        r3 = s.remember(
+            "Filter target gamma.",
+            kind="decision",
+            source_agent="opencode",
+            source_host="nas",
+            source_os="linux",
+            project="proj-a",
+            tags=["t1"],
+        )["id"]
+        s.revise(r3, status="rejected")
+        r4_old = s.remember(
+            "Filter target delta old.",
+            kind="decision",
+            source_agent="opencode",
+            source_host="nas",
+            source_os="linux",
+        )["id"]
+        s.remember(
+            "Filter target delta new.",
+            kind="decision",
+            source_agent="opencode",
+            source_host="nas",
+            source_os="linux",
+            supersedes_id=r4_old,
+        )
+
+        # Single filters.
+        assert [h["id"] for h in s.recall("Filter target", kind="fact")] == [r2]
+        assert [h["id"] for h in s.recall("Filter target", source_agent="antigravity")] == [r2]
+        assert [h["id"] for h in s.recall("Filter target", source_host="mbp")] == [r2]
+        assert [h["id"] for h in s.recall("Filter target", source_os="macos")] == [r2]
+
+        # Explicit status filters.
+        assert [h["id"] for h in s.recall("Filter target", status="rejected")] == [r3]
+        assert [h["id"] for h in s.recall("Filter target", status="superseded")] == [r4_old]
+        assert r3 in {h["id"] for h in s.recall("Filter target", status="all")}
+        assert r4_old in {h["id"] for h in s.recall("Filter target", status="all")}
+        assert r1 in {h["id"] for h in s.recall("Filter target", status="active")}
+        assert r3 not in {h["id"] for h in s.recall("Filter target", status="active")}
+
+        # Backwards-compat: when status is omitted, include_superseded still governs.
+        assert r4_old not in {h["id"] for h in s.recall("Filter target", include_superseded=False)}
+        assert r4_old in {h["id"] for h in s.recall("Filter target", include_superseded=True)}
+
+        # Invalid status raises ValueError.
+        with pytest.raises(ValueError, match="status"):
+            s.recall("Filter target", status="archived")
+    finally:
+        s.close()
+
+
+def test_facets(store):
+    store.remember(
+        "Entry one.",
+        kind="decision",
+        project="proj-a",
+        source_agent="opencode",
+        source_host="nas",
+        source_os="linux",
+        tags=["docker", "shared"],
+    )
+    e2 = store.remember(
+        "Entry two.",
+        kind="fact",
+        project=None,
+        source_agent=None,
+        source_host=None,
+        source_os=None,
+        tags=["shared", "old-tag"],
+    )["id"]
+    store.revise(e2, status="rejected")
+    store.remember(
+        "Entry three.",
+        kind="decision",
+        project="proj-a",
+        source_agent="antigravity",
+        source_host="mbp",
+        source_os="macos",
+        tags=["ui"],
+    )
+
+    f = store.facets()
+    assert f["total"] == 3
+    assert f["by_status"] == {"active": 2, "rejected": 1}
+    assert f["kinds"] == [
+        {"value": "decision", "count": 2},
+        {"value": "fact", "count": 1},
+    ]
+    # Exact non-null values only — no synthetic "none" / "unknown" buckets.
+    assert f["projects"] == [{"value": "proj-a", "count": 2}]
+    assert f["agents"] == [
+        {"value": "antigravity", "count": 1},
+        {"value": "opencode", "count": 1},
+    ]
+    assert f["hosts"] == [
+        {"value": "mbp", "count": 1},
+        {"value": "nas", "count": 1},
+    ]
+    assert f["os"] == [
+        {"value": "linux", "count": 1},
+        {"value": "macos", "count": 1},
+    ]
+    # Tags include rejected/superseded entries too so filtering by status=all finds them.
+    assert f["tags"] == [
+        {"value": "shared", "count": 2},
+        {"value": "docker", "count": 1},
+        {"value": "old-tag", "count": 1},
+        {"value": "ui", "count": 1},
+    ]
