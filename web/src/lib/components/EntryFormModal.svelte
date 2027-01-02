@@ -32,7 +32,6 @@
     onclose: () => void;
     oncreated: (res: RememberResponse) => void;
     onrevised: (res: ReviseResponse, isNewRevision: boolean) => void;
-    onselectsimilar?: (id: number) => void;
   };
 
   let {
@@ -44,7 +43,6 @@
     onclose,
     oncreated,
     onrevised,
-    onselectsimilar,
   }: Props = $props();
 
   let claim = $state('');

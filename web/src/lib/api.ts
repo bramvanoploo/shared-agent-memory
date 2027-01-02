@@ -142,8 +142,8 @@ export function createApiClient(opts: ApiClientOptions) {
     health: (signal?: AbortSignal) =>
       request<HealthResponse>('/health', { signal, skipAuthCallback: true }),
 
-    facets: (opts2?: { signal?: AbortSignal; apiKeyOverride?: string; skipAuthCallback?: boolean }) =>
-      request<FacetsResponse>('/api/facets', opts2),
+    facets: (opts?: { signal?: AbortSignal; apiKeyOverride?: string; skipAuthCallback?: boolean }) =>
+      request<FacetsResponse>('/api/facets', opts),
 
     list: (params: ListParams, signal?: AbortSignal) =>
       request<ListResponse>('/api/list', { method: 'POST', body: params, signal }),

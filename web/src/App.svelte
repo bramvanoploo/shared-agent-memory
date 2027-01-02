@@ -42,7 +42,13 @@
     StatusFilter,
     ToastMessage,
   } from '$lib/types';
-  import { formatDateShort, sincePresetToIso } from '$lib/utils';
+  import {
+    compareEntries,
+    formatDateShort,
+    sincePresetToIso,
+    SORT_OPTIONS,
+    statusVariant,
+  } from '$lib/utils';
   import { searchQuerySchema } from '$lib/validation';
 
   const API_KEY_STORAGE = 'sam_api_key';
@@ -198,22 +204,11 @@
     { value: '90d', label: 'Last 90 days' },
   ];
 
-  const sortOptions = $derived.by(() => {
-    const base = [
-      { value: 'created_desc', label: 'Newest first' },
-      { value: 'created_asc', label: 'Oldest first' },
-      { value: 'updated_desc', label: 'Recently updated' },
-      { value: 'updated_asc', label: 'Least recently updated' },
-      { value: 'kind_asc', label: 'Kind (A–Z)' },
-      { value: 'project_asc', label: 'Project (A–Z)' },
-      { value: 'id_desc', label: 'ID (high → low)' },
-      { value: 'id_asc', label: 'ID (low → high)' },
-    ];
-    if (activeQuery.trim()) {
-      return [{ value: 'relevance', label: 'Relevance' }, ...base];
-    }
-    return base;
-  });
+  const sortOptions = $derived(
+    activeQuery.trim()
+      ? SORT_OPTIONS
+      : SORT_OPTIONS.filter((option) => option.value !== 'relevance'),
+  );
 
   function bucketOptions(
     buckets: { value: string; count: number }[] | undefined,
@@ -254,10 +249,8 @@
         key: 'q',
         label: `Search (${resultsHybrid ? 'hybrid' : 'keyword'}): "${activeQuery.trim()}"`,
         clear: () => {
-          searchDraft = '';
-          activeQuery = '';
-          if (sortOption === 'relevance') sortOption = 'created_desc';
-          onFilterChange();
+          clearQuery();
+          void fetchEntries();
         },
       });
     }
@@ -298,40 +291,6 @@
   const isHybridResults = $derived(resultsHybrid);
   const totalPages = $derived(Math.max(1, Math.ceil(total / PAGE_SIZE)));
 
-  function statusVariant(status: MemoryEntry['status']): 'success' | 'warning' | 'destructive' {
-    if (status === 'active') return 'success';
-    if (status === 'superseded') return 'warning';
-    return 'destructive';
-  }
-
-  function compareHybrid(a: MemoryEntry, b: MemoryEntry, sort: SortOption): number {
-    const str = (v: string | null | undefined) => (v ?? '').toLowerCase();
-    switch (sort) {
-      case 'created_desc':
-        return str(b.created_at).localeCompare(str(a.created_at)) || b.id - a.id;
-      case 'created_asc':
-        return str(a.created_at).localeCompare(str(b.created_at)) || a.id - b.id;
-      case 'updated_desc':
-        return str(b.updated_at).localeCompare(str(a.updated_at)) || b.id - a.id;
-      case 'updated_asc':
-        return str(a.updated_at).localeCompare(str(b.updated_at)) || a.id - b.id;
-      case 'kind_asc':
-        return str(a.kind).localeCompare(str(b.kind)) || b.id - a.id;
-      case 'project_asc': {
-        const pa = a.project ? 0 : 1;
-        const pb = b.project ? 0 : 1;
-        if (pa !== pb) return pa - pb;
-        return str(a.project).localeCompare(str(b.project)) || b.id - a.id;
-      }
-      case 'id_desc':
-        return b.id - a.id;
-      case 'id_asc':
-        return a.id - b.id;
-      default:
-        return (b.score ?? 0) - (a.score ?? 0) || a.id - b.id;
-    }
-  }
-
   function filterParams() {
     return {
       status: statusFilter,
@@ -357,7 +316,7 @@
 
     if (opts?.reuseHybrid && hybrid && hybridCache) {
       resultsHybrid = true;
-      entries = [...hybridCache].sort((a, b) => compareHybrid(a, b, sortOption));
+      entries = [...hybridCache].sort((a, b) => compareEntries(a, b, sortOption));
       return;
     }
 
@@ -375,7 +334,7 @@
           controller.signal,
         );
         hybridCache = res.results;
-        entries = [...res.results].sort((a, b) => compareHybrid(a, b, sortOption));
+        entries = [...res.results].sort((a, b) => compareEntries(a, b, sortOption));
         total = entries.length;
       } else {
         hybridCache = null;
@@ -459,6 +418,19 @@
     }
   }
 
+  function resetPaging() {
+    page = 0;
+    hybridOffset = 0;
+    hybridCache = null;
+  }
+
+  function clearQuery() {
+    searchDraft = '';
+    activeQuery = '';
+    if (sortOption === 'relevance') sortOption = 'created_desc';
+    resetPaging();
+  }
+
   function handleSearchSubmit(e: SubmitEvent) {
     e.preventDefault();
     const check = searchQuerySchema.safeParse(searchDraft);
@@ -471,9 +443,7 @@
     }
     const hadQuery = Boolean(activeQuery.trim());
     activeQuery = searchDraft;
-    page = 0;
-    hybridOffset = 0;
-    hybridCache = null;
+    resetPaging();
     if (activeQuery.trim() && !hadQuery) {
       sortOption = 'relevance';
     } else if (!activeQuery.trim() && sortOption === 'relevance') {
@@ -483,19 +453,13 @@
   }
 
   function clearSearch() {
-    searchDraft = '';
-    activeQuery = '';
-    page = 0;
-    hybridOffset = 0;
-    hybridCache = null;
-    if (sortOption === 'relevance') sortOption = 'created_desc';
+    clearQuery();
     searchInputRef?.focus();
     void fetchEntries();
   }
 
   function clearAllFilters() {
-    searchDraft = '';
-    activeQuery = '';
+    clearQuery();
     statusFilter = 'active';
     kindFilter = '';
     projectFilter = '';
@@ -505,17 +469,12 @@
     osFilter = '';
     sinceFilter = '';
     sortOption = 'created_desc';
-    page = 0;
-    hybridOffset = 0;
-    hybridCache = null;
     banner = null;
     void fetchEntries();
   }
 
   function onFilterChange() {
-    page = 0;
-    hybridOffset = 0;
-    hybridCache = null;
+    resetPaging();
     if (activeQuery.trim()) searchMode = 'keyword';
     void fetchEntries();
   }
@@ -1293,7 +1252,6 @@
     onclose={() => (formOpen = false)}
     oncreated={(res) => void handleCreated(res)}
     onrevised={(res, isNew) => void handleRevised(res, isNew)}
-    onselectsimilar={(id) => void selectEntry(id)}
   />
 
   <!-- Reject / Delete confirmation modal -->

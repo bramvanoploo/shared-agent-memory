@@ -3,7 +3,7 @@
   import Badge from './ui/Badge.svelte';
   import Button from './ui/Button.svelte';
   import type { MemoryEntry, ToastMessage } from '$lib/types';
-  import { formatDateShort, formatDateTime } from '$lib/utils';
+  import { formatDateShort, formatDateTime, statusVariant } from '$lib/utils';
 
   type Props = {
     entry: MemoryEntry;
@@ -28,12 +28,6 @@
   }: Props = $props();
 
   let copied = $state(false);
-
-  function statusVariant(status: MemoryEntry['status']): 'success' | 'warning' | 'destructive' {
-    if (status === 'active') return 'success';
-    if (status === 'superseded') return 'warning';
-    return 'destructive';
-  }
 
   function legacyCopy(text: string): boolean {
     const textarea = document.createElement('textarea');

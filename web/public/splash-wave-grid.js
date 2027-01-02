@@ -2,7 +2,7 @@
 // Single self-hosted script used both on the main thread and as a dedicated
 // Web Worker (via OffscreenCanvas). Uses WebGL point sprites by default with an
 // automatic Canvas 2D fallback, pauses when hidden/blurred, and supports static mode.
-// Satisfies Tauri's strict `default-src 'self'` CSP.
+// Satisfies the server's strict `default-src 'self'` CSP.
 (function () {
   var DEFAULTS = {
     tiltDeg: 50,
