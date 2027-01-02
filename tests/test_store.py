@@ -1674,6 +1674,12 @@ def test_list_entries_sorting(store):
         store.list_entries(sort="bogus")
 
 
+def test_list_entries_kind_asc_is_case_insensitive(store):
+    banana = store.remember("Banana kind entry.", kind="Banana")["id"]
+    apple = store.remember("Apple kind entry.", kind="apple")["id"]
+    assert [e["id"] for e in store.list_entries(sort="kind_asc")] == [apple, banana]
+
+
 def test_list_entries_keyword_q_and_relevance(tmp_path):
     from memstore.store import Store
 
@@ -1882,6 +1888,19 @@ def test_facets(store):
         {"value": "old-tag", "count": 1},
         {"value": "ui", "count": 1},
     ]
+
+
+def test_facets_returns_all_tags_beyond_200(store):
+    expected = set()
+    for i in range(7):
+        tags = [f"tag-{i}-{j}" for j in range(32)]
+        expected.update(tags)
+        store.remember(f"Many tags entry {i}.", tags=tags)
+    assert len(expected) > 200
+
+    tags = store.facets()["tags"]
+    assert {t["value"] for t in tags} == expected
+    assert len(tags) == len(expected)
 
 
 def test_revise_unset_inherits_and_none_clears(store):

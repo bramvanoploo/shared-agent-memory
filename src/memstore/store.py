@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import struct
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -37,12 +38,7 @@ _ENTRY_COLS = (
     " created_at, updated_at"
 )
 
-_ENTRY_COLS_E = (
-    "e.id, e.kind, e.claim, e.rationale, e.status, e.supersedes_id, e.tags,"
-    " e.source_agent, e.source_session, e.source_ref,"
-    " e.source_host, e.source_os, e.source_os_version, e.project,"
-    " e.created_at, e.updated_at"
-)
+_ENTRY_COLS_E = ", ".join(f"e.{col.strip()}" for col in _ENTRY_COLS.split(","))
 
 _LIST_SORTS = {
     "created_desc": "e.created_at DESC, e.id DESC",
@@ -51,9 +47,73 @@ _LIST_SORTS = {
     "updated_asc": "e.updated_at ASC, e.id ASC",
     "id_desc": "e.id DESC",
     "id_asc": "e.id ASC",
-    "kind_asc": "e.kind ASC, e.created_at DESC, e.id DESC",
+    "kind_asc": "LOWER(e.kind) ASC, e.created_at DESC, e.id DESC",
     "project_asc": "(e.project IS NULL) ASC, LOWER(e.project) ASC, e.created_at DESC, e.id DESC",
 }
+
+
+@dataclass
+class ListFilters:
+    status: str | None = "active"
+    tags: list[str] | None = None
+    since: str | None = None
+    project: str | None = None
+    kind: str | None = None
+    source_agent: str | None = None
+    source_host: str | None = None
+    source_os: str | None = None
+
+
+@dataclass
+class ListQuery:
+    from_sql: str
+    clauses: list[str]
+    params: list
+    order_sql: str
+    limit: int
+    cursor: tuple[str, int] | None
+    offset: int
+
+
+def _validate_status(status) -> None:
+    if status not in (None, "all", "active", "superseded", "rejected"):
+        raise ValueError(
+            f"status must be 'active', 'superseded', 'rejected', or 'all' (got {status!r})"
+        )
+
+
+def _filter_clauses(filters: ListFilters) -> tuple[list[str], list]:
+    clauses: list[str] = []
+    params: list = []
+    if filters.status not in (None, "all"):
+        clauses.append("e.status = ?")
+        params.append(filters.status)
+    if filters.project is not None:
+        clauses.append("e.project = ?")
+        params.append(filters.project)
+    if filters.kind is not None:
+        clauses.append("e.kind = ?")
+        params.append(filters.kind)
+    if filters.source_agent is not None:
+        clauses.append("e.source_agent = ?")
+        params.append(filters.source_agent)
+    if filters.source_host is not None:
+        clauses.append("e.source_host = ?")
+        params.append(filters.source_host)
+    if filters.source_os is not None:
+        clauses.append("e.source_os = ?")
+        params.append(filters.source_os)
+    if filters.tags:
+        tag_ph = ",".join("?" for _ in filters.tags)
+        clauses.append(
+            f"EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value IN ({tag_ph}))"
+        )
+        params.extend(filters.tags)
+    if filters.since is not None:
+        clauses.append("e.created_at >= ?")
+        params.append(filters.since)
+    return clauses, params
+
 
 _MIRROR_SELECT = (
     "SELECT id, kind, claim, rationale, status, supersedes_id, tags,"
@@ -1168,10 +1228,7 @@ class Store:
         _validate_text(
             source_os, "source_os", MAX_META_CHARS, required=source_os is not None
         )
-        if status not in (None, "all", "active", "superseded", "rejected"):
-            raise ValueError(
-                f"status must be 'active', 'superseded', 'rejected', or 'all' (got {status!r})"
-            )
+        _validate_status(status)
         effective_status = (
             status if status is not None else ("all" if include_superseded else "active")
         )
@@ -1181,6 +1238,28 @@ class Store:
             return []
         if since is not None:
             since = _normalize_since(since)
+        filters = ListFilters(
+            status=effective_status,
+            tags=normalized_tags,
+            since=since,
+            project=project,
+            kind=kind,
+            source_agent=source_agent,
+            source_host=source_host,
+            source_os=source_os,
+        )
+        entry_clauses, entry_params = _filter_clauses(filters)
+        has_extra_filter = any(
+            v is not None
+            for v in (
+                filters.project,
+                filters.kind,
+                filters.source_agent,
+                filters.source_host,
+                filters.source_os,
+                filters.since,
+            )
+        ) or bool(filters.tags)
         with self._lock:
             if not self.db.execute("SELECT 1 FROM entries LIMIT 1").fetchone():
                 return []  # empty store: don't wake the embedder for nothing
@@ -1188,38 +1267,6 @@ class Store:
         qvec = self._embed_checked(query)
         # sqlite-vec rejects k > 4096; larger offsets just slice past the pool to [].
         pool = min(4096, max(50, (offset + limit) * 4))
-        entry_clauses: list[str] = []
-        entry_params: list = []
-        if effective_status != "all":
-            entry_clauses.append("e.status = ?")
-            entry_params.append(effective_status)
-        if project is not None:
-            entry_clauses.append("e.project = ?")
-            entry_params.append(project)
-        if kind is not None:
-            entry_clauses.append("e.kind = ?")
-            entry_params.append(kind)
-        if source_agent is not None:
-            entry_clauses.append("e.source_agent = ?")
-            entry_params.append(source_agent)
-        if source_host is not None:
-            entry_clauses.append("e.source_host = ?")
-            entry_params.append(source_host)
-        if source_os is not None:
-            entry_clauses.append("e.source_os = ?")
-            entry_params.append(source_os)
-        if normalized_tags:
-            tag_ph = ",".join("?" for _ in normalized_tags)
-            entry_clauses.append(
-                f"EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value IN ({tag_ph}))"
-            )
-            entry_params.extend(normalized_tags)
-        if since is not None:
-            entry_clauses.append("e.created_at >= ?")
-            entry_params.append(since)
-        has_extra_filter = any(
-            v is not None for v in (project, kind, source_agent, source_host, source_os, since)
-        ) or bool(normalized_tags)
         with self._lock:
             scores: dict[int, float] = {}
             knn_sql = "SELECT entry_id FROM vec_entries WHERE embedding MATCH ? AND k = ?"
@@ -1250,33 +1297,14 @@ class Store:
             ).fetchall()
             for rank, (entry_id,) in enumerate(rows, 1):
                 scores[entry_id] = scores.get(entry_id, 0.0) + 1.0 / (RRF_K + rank)
-            return self._hydrate(
-                scores,
-                limit,
-                normalized_tags,
-                effective_status,
-                since,
-                project,
-                kind=kind,
-                source_agent=source_agent,
-                source_host=source_host,
-                source_os=source_os,
-                offset=offset,
-            )
+            return self._hydrate(scores, limit, filters, offset=offset)
 
     def _hydrate(
         self,
         scores: dict,
         limit: int,
-        tags,
-        status: str,
-        since,
-        project: str | None = None,
+        filters: ListFilters,
         *,
-        kind: str | None = None,
-        source_agent: str | None = None,
-        source_host: str | None = None,
-        source_os: str | None = None,
         offset: int = 0,
     ):
         if not scores:
@@ -1284,31 +1312,37 @@ class Store:
         placeholders = ",".join("?" for _ in scores)
         params: list = list(scores)
         status_clause = ""
-        if status != "all":
+        if filters.status not in (None, "all"):
             status_clause = "AND status = ?"
-            params.append(status)
+            params.append(filters.status)
         rows = self.db.execute(
             f"SELECT {_ENTRY_COLS}"
             f" FROM entries WHERE id IN ({placeholders}) {status_clause}",
             params,
         ).fetchall()
-        wanted_tags = set(tags) if tags else None
+        wanted_tags = set(filters.tags) if filters.tags else None
         results = []
         for row in rows:
             entry = _row_to_entry(row, score=scores[row[0]])
-            if project is not None and entry["project"] != project:
+            if filters.project is not None and entry["project"] != filters.project:
                 continue
-            if kind is not None and entry["kind"] != kind:
+            if filters.kind is not None and entry["kind"] != filters.kind:
                 continue
-            if source_agent is not None and entry["source_agent"] != source_agent:
+            if (
+                filters.source_agent is not None
+                and entry["source_agent"] != filters.source_agent
+            ):
                 continue
-            if source_host is not None and entry["source_host"] != source_host:
+            if (
+                filters.source_host is not None
+                and entry["source_host"] != filters.source_host
+            ):
                 continue
-            if source_os is not None and entry["source_os"] != source_os:
+            if filters.source_os is not None and entry["source_os"] != filters.source_os:
                 continue
             if wanted_tags and not (wanted_tags & set(entry["tags"])):
                 continue
-            if since and entry["created_at"] < since:
+            if filters.since and entry["created_at"] < filters.since:
                 continue
             results.append(entry)
         results.sort(key=lambda r: (-r["score"], r["id"]))
@@ -1415,10 +1449,17 @@ class Store:
         normalized_tags = _normalize_tags(tags) if tags is not None else None
         if since is not None:
             since = _normalize_since(since)
-        if status not in (None, "all", "active", "superseded", "rejected"):
-            raise ValueError(
-                f"status must be 'active', 'superseded', 'rejected', or 'all' (got {status!r})"
-            )
+        _validate_status(status)
+        filters = ListFilters(
+            status=status,
+            tags=normalized_tags,
+            since=since,
+            project=project,
+            kind=kind,
+            source_agent=source_agent,
+            source_host=source_host,
+            source_os=source_os,
+        )
         from_sql = "entries e"
         base_clauses: list[str] = []
         base_params: list = []
@@ -1429,39 +1470,23 @@ class Store:
             from_sql = "entries e JOIN fts_entries ON fts_entries.rowid = e.id"
             base_clauses.append("fts_entries MATCH ?")
             base_params.append(" AND ".join(f'"{t}"*' for t in tokens))
-        if status not in (None, "all"):
-            base_clauses.append("e.status = ?")
-            base_params.append(status)
-        if kind is not None:
-            base_clauses.append("e.kind = ?")
-            base_params.append(kind)
-        if source_agent is not None:
-            base_clauses.append("e.source_agent = ?")
-            base_params.append(source_agent)
-        if source_host is not None:
-            base_clauses.append("e.source_host = ?")
-            base_params.append(source_host)
-        if source_os is not None:
-            base_clauses.append("e.source_os = ?")
-            base_params.append(source_os)
-        if project is not None:
-            base_clauses.append("e.project = ?")
-            base_params.append(project)
-        if since is not None:
-            base_clauses.append("e.created_at >= ?")
-            base_params.append(since)
-        if normalized_tags:
-            tag_ph = ",".join("?" for _ in normalized_tags)
-            base_clauses.append(
-                f"EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value IN ({tag_ph}))"
-            )
-            base_params.extend(normalized_tags)
+        filter_clauses, filter_params = _filter_clauses(filters)
+        base_clauses.extend(filter_clauses)
+        base_params.extend(filter_params)
         order_sql = (
             "bm25(fts_entries, 2.0, 1.0) ASC, e.id DESC"
             if sort == "relevance"
             else _LIST_SORTS[sort]
         )
-        return (from_sql, base_clauses, base_params, order_sql, limit, cursor, offset)
+        return ListQuery(
+            from_sql=from_sql,
+            clauses=base_clauses,
+            params=base_params,
+            order_sql=order_sql,
+            limit=limit,
+            cursor=cursor,
+            offset=offset,
+        )
 
     def list_entries(
         self,
@@ -1480,7 +1505,7 @@ class Store:
         project: str | None = None,
         status: str | None = "active",
     ) -> list[dict]:
-        prepared = self._prepare_list_query(
+        rows, _total = self.list_entries_page(
             limit=limit,
             cursor=cursor,
             offset=offset,
@@ -1495,26 +1520,7 @@ class Store:
             project=project,
             status=status,
         )
-        if prepared is None:
-            return []
-        from_sql, base_clauses, base_params, order_sql, eff_limit, cur, off = prepared
-        clauses = list(base_clauses)
-        params = list(base_params)
-        if cur is not None:
-            # Keyset cursor: rows strictly older than the last row of the previous page.
-            clauses.append("(e.created_at < ? OR (e.created_at = ? AND e.id < ?))")
-            params.extend([cur[0], cur[0], cur[1]])
-        sql = f"SELECT {_ENTRY_COLS_E} FROM {from_sql}"
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
-        sql += f" ORDER BY {order_sql} LIMIT ?"
-        params.append(eff_limit)
-        if off:
-            sql += " OFFSET ?"
-            params.append(off)
-        with self._lock:
-            rows = self.db.execute(sql, params).fetchall()
-            return [_row_to_entry(r) for r in rows]
+        return rows
 
     def list_entries_page(
         self,
@@ -1533,7 +1539,7 @@ class Store:
         project: str | None = None,
         status: str | None = "active",
     ) -> tuple[list[dict], int]:
-        prepared = self._prepare_list_query(
+        query = self._prepare_list_query(
             limit=limit,
             cursor=cursor,
             offset=offset,
@@ -1548,112 +1554,114 @@ class Store:
             project=project,
             status=status,
         )
-        if prepared is None:
+        if query is None:
             return ([], 0)
-        from_sql, base_clauses, base_params, order_sql, eff_limit, cur, off = prepared
-        count_sql = f"SELECT COUNT(*) FROM {from_sql}"
-        if base_clauses:
-            count_sql += " WHERE " + " AND ".join(base_clauses)
-        clauses = list(base_clauses)
-        params = list(base_params)
-        if cur is not None:
+        count_sql = f"SELECT COUNT(*) FROM {query.from_sql}"
+        if query.clauses:
+            count_sql += " WHERE " + " AND ".join(query.clauses)
+        clauses = list(query.clauses)
+        params = list(query.params)
+        if query.cursor is not None:
+            # Keyset cursor: rows strictly older than the last row of the previous page.
             clauses.append("(e.created_at < ? OR (e.created_at = ? AND e.id < ?))")
-            params.extend([cur[0], cur[0], cur[1]])
-        sql = f"SELECT {_ENTRY_COLS_E} FROM {from_sql}"
+            params.extend([query.cursor[0], query.cursor[0], query.cursor[1]])
+        sql = f"SELECT {_ENTRY_COLS_E} FROM {query.from_sql}"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += f" ORDER BY {order_sql} LIMIT ?"
-        params.append(eff_limit)
-        if off:
+        sql += f" ORDER BY {query.order_sql} LIMIT ?"
+        params.append(query.limit)
+        if query.offset:
             sql += " OFFSET ?"
-            params.append(off)
+            params.append(query.offset)
         with self._lock:
-            total = self.db.execute(count_sql, base_params).fetchone()[0]
+            total = self.db.execute(count_sql, query.params).fetchone()[0]
             rows = self.db.execute(sql, params).fetchall()
             return ([_row_to_entry(r) for r in rows], total)
 
+    def _counts_summary(self) -> tuple[int, dict[str, int]]:
+        total = self.db.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+        by_status = dict(
+            self.db.execute(
+                "SELECT status, COUNT(*) FROM entries GROUP BY status ORDER BY status"
+            ).fetchall()
+        )
+        return total, by_status
+
+    def _group_counts(self, expr: str, *, exclude_empty: bool = False) -> list[tuple]:
+        where = ""
+        if exclude_empty:
+            where = f" WHERE {expr} IS NOT NULL AND {expr} != ''"
+        return self.db.execute(
+            f"SELECT {expr}, COUNT(*) FROM entries{where}"
+            " GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
+        ).fetchall()
+
+    def _tag_counts(
+        self, *, active_only: bool = False, limit: int | None = None
+    ) -> list[tuple]:
+        sql = "SELECT j.value, COUNT(*) AS cnt FROM entries e, json_each(e.tags) j"
+        if active_only:
+            sql += " WHERE e.status = 'active'"
+        sql += " GROUP BY j.value ORDER BY cnt DESC, j.value ASC"
+        params: list = []
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        return self.db.execute(sql, params).fetchall()
+
     def facets(self) -> dict:
         """Return exact non-null filter values and counts for UI dropdowns."""
-        def _bucket(col: str) -> list[dict]:
-            rows = self.db.execute(
-                f"SELECT {col}, COUNT(*) FROM entries"
-                f" WHERE {col} IS NOT NULL AND {col} != ''"
-                f" GROUP BY {col} ORDER BY 2 DESC, 1 ASC"
-            ).fetchall()
-            return [{"value": v, "count": c} for v, c in rows]
-
         with self._lock:
-            total = self.db.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-            by_status = dict(
-                self.db.execute(
-                    "SELECT status, COUNT(*) FROM entries GROUP BY status ORDER BY status"
-                ).fetchall()
-            )
-            tag_rows = self.db.execute(
-                "SELECT j.value, COUNT(*) AS cnt FROM entries e, json_each(e.tags) j"
-                " GROUP BY j.value ORDER BY cnt DESC, j.value ASC LIMIT 200"
-            ).fetchall()
+            total, by_status = self._counts_summary()
             return {
                 "total": total,
                 "by_status": by_status,
-                "kinds": _bucket("kind"),
-                "projects": _bucket("project"),
-                "agents": _bucket("source_agent"),
-                "hosts": _bucket("source_host"),
-                "os": _bucket("source_os"),
-                "tags": [{"value": t, "count": c} for t, c in tag_rows],
+                "kinds": [
+                    {"value": v, "count": c}
+                    for v, c in self._group_counts("kind", exclude_empty=True)
+                ],
+                "projects": [
+                    {"value": v, "count": c}
+                    for v, c in self._group_counts("project", exclude_empty=True)
+                ],
+                "agents": [
+                    {"value": v, "count": c}
+                    for v, c in self._group_counts("source_agent", exclude_empty=True)
+                ],
+                "hosts": [
+                    {"value": v, "count": c}
+                    for v, c in self._group_counts("source_host", exclude_empty=True)
+                ],
+                "os": [
+                    {"value": v, "count": c}
+                    for v, c in self._group_counts("source_os", exclude_empty=True)
+                ],
+                "tags": [
+                    {"value": t, "count": c} for t, c in self._tag_counts()
+                ],
             }
 
     def stats(self) -> dict:
         with self._lock:
-            total = self.db.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-            by_status = dict(
-                self.db.execute(
-                    "SELECT status, COUNT(*) FROM entries GROUP BY status ORDER BY status"
-                ).fetchall()
-            )
-            by_kind = dict(
-                self.db.execute(
-                    "SELECT kind, COUNT(*) FROM entries GROUP BY kind ORDER BY kind"
-                ).fetchall()
-            )
-            by_agent = dict(
-                self.db.execute(
-                    "SELECT COALESCE(source_agent, 'unknown'), COUNT(*) "
-                    "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
-                ).fetchall()
-            )
-            by_host = dict(
-                self.db.execute(
-                    "SELECT COALESCE(source_host, 'unknown'), COUNT(*) "
-                    "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
-                ).fetchall()
-            )
-            by_os = dict(
-                self.db.execute(
-                    "SELECT COALESCE(source_os, 'unknown'), COUNT(*) "
-                    "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
-                ).fetchall()
-            )
-            by_project = dict(
-                self.db.execute(
-                    "SELECT COALESCE(project, 'none'), COUNT(*) "
-                    "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
-                ).fetchall()
-            )
-            tag_rows = self.db.execute(
-                "SELECT j.value, COUNT(*) AS cnt FROM entries e, json_each(e.tags) j "
-                "WHERE e.status = 'active' GROUP BY j.value ORDER BY cnt DESC, j.value ASC LIMIT 20"
-            ).fetchall()
+            total, by_status = self._counts_summary()
             return {
                 "total": total,
                 "by_status": by_status,
-                "by_kind": by_kind,
-                "by_agent": by_agent,
-                "by_host": by_host,
-                "by_os": by_os,
-                "by_project": by_project,
-                "top_tags": [{"tag": t, "count": c} for t, c in tag_rows],
+                "by_kind": dict(sorted(self._group_counts("kind"))),
+                "by_agent": dict(
+                    self._group_counts("COALESCE(source_agent, 'unknown')")
+                ),
+                "by_host": dict(
+                    self._group_counts("COALESCE(source_host, 'unknown')")
+                ),
+                "by_os": dict(self._group_counts("COALESCE(source_os, 'unknown')")),
+                "by_project": dict(
+                    self._group_counts("COALESCE(project, 'none')")
+                ),
+                "top_tags": [
+                    {"tag": t, "count": c}
+                    for t, c in self._tag_counts(active_only=True, limit=20)
+                ],
             }
 
     def backup(self, dest_path: str | Path) -> int:

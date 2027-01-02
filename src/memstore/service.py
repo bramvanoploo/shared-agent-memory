@@ -155,8 +155,9 @@ class _TransportSecurity:
 
 class _ApiKey:
     """Optional bearer-token auth. When MEMORY_API_KEY is set, every request
-    except /health (which container healthchecks poll) must carry
-    `Authorization: Bearer <key>`; anything else gets a 401."""
+    must carry `Authorization: Bearer <key>` except /health (polled by
+    container healthchecks) and public UI GET/HEAD requests
+    (`_is_public_ui_request`); anything else gets a 401."""
 
     def __init__(self, app, api_key: str):
         self.app = app
@@ -707,8 +708,9 @@ def create_app(
             if status is not None and not isinstance(status, str):
                 raise _BadRequest("status must be a string")
             cursor = _cursor_tuple(body.get("cursor"))
-            rows, total = await run_in_threadpool(
-                lambda: store.list_entries_page(
+
+            def _fetch_list_page():
+                return store.list_entries_page(
                     limit=limit,
                     cursor=cursor,
                     offset=offset,
@@ -723,7 +725,8 @@ def create_app(
                     project=_opt_str(body, "project"),
                     status=status,
                 )
-            )
+
+            rows, total = await run_in_threadpool(_fetch_list_page)
             next_cursor = None
             if (
                 offset == 0
@@ -838,10 +841,10 @@ def create_app(
     app = mcp_server.streamable_http_app(transport_security=settings)
     app.router.routes.extend(
         [
-            Route("/", ui_public, methods=["GET", "HEAD"]),
-            Route("/theme-bootstrap.js", ui_public, methods=["GET", "HEAD"]),
-            Route("/splash-wave-grid.js", ui_public, methods=["GET", "HEAD"]),
-            Route("/favicon.svg", ui_public, methods=["GET", "HEAD"]),
+            *(
+                Route(path, ui_public, methods=["GET", "HEAD"])
+                for path in _PUBLIC_UI_FILES
+            ),
             Route("/assets/{asset_path:path}", ui_asset, methods=["GET", "HEAD"]),
             Route("/health", health, methods=["GET"]),
             Route("/api/remember", api_remember, methods=["POST"]),
@@ -859,7 +862,6 @@ def create_app(
     # The SDK only applies transport security inside /mcp; wrap the whole app
     # so /api/* and /health get the same Host/Origin/Content-Type checks.
     app = _TransportSecurity(app, TransportSecurityMiddleware(settings))
-    # Optional bearer-token auth (env var only — never in the TOML config).
     if api_key:
         app = _ApiKey(app, api_key)
     return app
