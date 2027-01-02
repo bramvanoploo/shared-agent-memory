@@ -120,20 +120,20 @@ inherits the existing entry's project.
 
 ## CLI
 
-A stdlib-only CLI wraps these. After `pip install memstore`, the `sam` command
-is on PATH; from a checkout, `MEMORY_URL=http://YOUR_SERVER:8787 bin/sam
+A stdlib-only CLI wraps these. After `pip install memstore`, the `mem` command
+is on PATH; from a checkout, `MEMORY_URL=http://YOUR_SERVER:8787 bin/mem
 --help` also works. On `remember` and `revise`, auto-detected hostname, OS, and
 OS/distro version are sent via `X-Memory-*` headers (override with `--host`,
 `--os`, `--os-version`).
 
 ```bash
-bin/sam remember --claim "..." --rationale "..." --kind decision --project P --tags a,b --agent opencode [--host H] [--os O] [--os-version V]
-bin/sam recall "query" [--limit 8] [--project P] [--tags a,b] [--since 2026-01-01] [--all]
-bin/sam show <id> [--chain]
-bin/sam list [--limit 20] [--cursor created_at|id] [--kind K] [--project P] [--tags a,b] [--since ISO] [--agent A] [--host H] [--os O] [--status active]
-bin/sam revise <id> [--claim "..."] [--rationale "..."] [--project P] [--status rejected] [--tags a,b] [--host H] [--os O] [--os-version V]
-bin/sam forget <id>
-bin/sam stats
-bin/sam export memory.md
-bin/sam backup memory-backup.db
+bin/mem remember --claim "..." --rationale "..." --kind decision --project P --tags a,b --agent opencode [--host H] [--os O] [--os-version V]
+bin/mem recall "query" [--limit 8] [--project P] [--tags a,b] [--since 2026-01-01] [--all]
+bin/mem show <id> [--chain]
+bin/mem list [--limit 20] [--cursor created_at|id] [--kind K] [--project P] [--tags a,b] [--since ISO] [--agent A] [--host H] [--os O] [--status active]
+bin/mem revise <id> [--claim "..."] [--rationale "..."] [--project P] [--status rejected] [--tags a,b] [--host H] [--os O] [--os-version V]
+bin/mem forget <id>
+bin/mem stats
+bin/mem export memory.md
+bin/mem backup memory-backup.db
 ```

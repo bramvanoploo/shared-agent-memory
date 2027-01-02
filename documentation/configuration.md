@@ -55,7 +55,7 @@ allowed_hosts = ["192.168.1.50", "192.168.1.50:*"]
 ```
 
 Configured hosts are added on top of loopback, which is always allowed (the
-container healthcheck, `bin/sam` and `scripts/selfcheck.py` call it). That
+container healthcheck, `bin/mem` and `scripts/selfcheck.py` call it). That
 doesn't weaken the protection: a browser can never forge a loopback `Host`
 against a remote address.
 
@@ -74,7 +74,7 @@ With a key set, every request except `/health` must carry
 
 ```bash
 curl -H "Authorization: Bearer $MEMORY_API_KEY" http://YOUR_SERVER:8787/api/export
-MEMORY_API_KEY=<key> bin/sam recall "anything"
+MEMORY_API_KEY=<key> bin/mem recall "anything"
 ```
 
 MCP clients send the same header — in OpenCode (`opencode.json`):
@@ -106,11 +106,11 @@ inconsistent file. Use the online backup endpoint instead — it calls Python's
 with zero downtime (protected by `MEMORY_API_KEY` and the host allowlist):
 
 ```bash
-MEMORY_URL=http://YOUR_SERVER:8787 bin/sam backup ./memory-backup.db
+MEMORY_URL=http://YOUR_SERVER:8787 bin/mem backup ./memory-backup.db
 # or via curl:
 curl -H "Authorization: Bearer $MEMORY_API_KEY" \
   http://YOUR_SERVER:8787/api/backup -o memory-backup.db
 ```
 
-`bin/sam backup` writes to a temporary file and atomically renames it on
+`bin/mem backup` writes to a temporary file and atomically renames it on
 success.
