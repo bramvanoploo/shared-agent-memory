@@ -36,14 +36,15 @@
     textarea.style.position = 'fixed';
     textarea.style.top = '-9999px';
     document.body.appendChild(textarea);
-    textarea.select();
     let ok = false;
     try {
+      textarea.select();
       ok = document.execCommand('copy');
     } catch {
       ok = false;
+    } finally {
+      textarea.remove();
     }
-    textarea.remove();
     return ok;
   }
 

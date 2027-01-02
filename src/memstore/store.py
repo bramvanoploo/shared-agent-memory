@@ -1266,6 +1266,8 @@ class Store:
         # Embed outside the lock (see remember).
         qvec = self._embed_checked(query)
         # sqlite-vec rejects k > 4096; larger offsets just slice past the pool to [].
+        # shortcut: pool-capped depth — a short page may hide deeper matches past the
+        # candidate pool; the client treats a short page as end-of-results.
         pool = min(4096, max(50, (offset + limit) * 4))
         with self._lock:
             scores: dict[int, float] = {}

@@ -756,8 +756,12 @@ def create_app(
             content = path.read_bytes()
         except OSError:
             return JSONResponse({"error": "not found"}, status_code=404)
+        headers = {
+            **_UI_SECURITY_HEADERS,
+            "Cache-Control": cache_control,
+            "Content-Length": str(len(content)),
+        }
         body = b"" if request.method == "HEAD" else content
-        headers = {**_UI_SECURITY_HEADERS, "Cache-Control": cache_control}
         return Response(body, media_type=media_type, headers=headers)
 
     async def ui_public(request: Request) -> Response:

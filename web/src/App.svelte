@@ -901,6 +901,7 @@
                 page = 0;
                 if (resultsHybrid) {
                   if (hybridCache) void fetchEntries({ reuseHybrid: true });
+                  else void fetchEntries({ keywordOnly: true });
                 } else {
                   void fetchEntries({ keywordOnly: true });
                 }

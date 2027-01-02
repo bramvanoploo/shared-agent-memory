@@ -308,8 +308,8 @@ uv sync
 pnpm --dir web install --frozen-lockfile
 pnpm --dir web build
 pnpm --dir web test      # 27 unit tests
-pnpm --dir web test:e2e  # 8 Playwright E2E tests (Chromium; CI runs them too)
-uv run pytest            # 171 tests
+pnpm --dir web test:e2e  # 9 Playwright E2E tests (Chromium; CI runs them too)
+uv run pytest            # 173 tests
 ```
 
 ## License

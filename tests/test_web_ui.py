@@ -194,6 +194,7 @@ def test_static_ui_routes_and_security_headers(_client, web_dir):
 
     rh = c.head("/")
     assert rh.status_code == 200 and rh.content == b""
+    assert rh.headers["content-length"] == str(len(c.get("/").content))
 
     assert c.get("/assets/secret.py").status_code == 404
     assert c.get("/assets/nonexistent.js").status_code == 404
