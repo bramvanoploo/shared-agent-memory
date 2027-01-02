@@ -28,6 +28,8 @@ MAX_META_CHARS = 256
 SIMILAR_MAX_DISTANCE = 0.12
 SIMILAR_LIMIT = 3
 
+_UNSET = object()  # distinguishes omitted from explicitly cleared in revise
+
 _ENTRY_COLS = (
     "id, kind, claim, rationale, status, supersedes_id, tags,"
     " source_agent, source_session, source_ref,"
@@ -865,7 +867,7 @@ class Store:
         entry_id: int,
         *,
         claim=None,
-        rationale=None,
+        rationale=_UNSET,
         tags=None,
         status=None,
         source_agent=None,
@@ -873,26 +875,27 @@ class Store:
         source_host=None,
         source_os=None,
         source_os_version=None,
-        project=None,
+        project=_UNSET,
     ) -> dict:
         if status is not None:
             if status not in ("active", "superseded", "rejected"):
                 raise ValueError(
                     f"status must be 'active', 'superseded', or 'rejected' (got {status!r})"
                 )
-            if claim is not None or rationale is not None:
+            if claim is not None or rationale is not _UNSET:
                 raise ValueError(
                     "status is an in-place edit; it cannot be combined with claim/rationale changes"
                 )
         _validate_text(claim, "claim", MAX_CLAIM_CHARS, required=claim is not None)
-        _validate_text(rationale, "rationale", MAX_RATIONALE_CHARS)
+        if rationale is not _UNSET:
+            _validate_text(rationale, "rationale", MAX_RATIONALE_CHARS)
         _validate_text(source_agent, "source_agent", MAX_META_CHARS)
         _validate_text(source_session, "source_session", MAX_META_CHARS)
         _validate_text(source_host, "source_host", MAX_META_CHARS)
         _validate_text(source_os, "source_os", MAX_META_CHARS)
         _validate_text(source_os_version, "source_os_version", MAX_META_CHARS)
-        _validate_text(project, "project", MAX_META_CHARS)
-        explicit_project = project.strip() if isinstance(project, str) and project.strip() else None
+        if project is not _UNSET:
+            _validate_text(project, "project", MAX_META_CHARS)
         new_tags = _normalize_tags(tags) if tags is not None else None
         result = None
         old_key = None
@@ -900,18 +903,40 @@ class Store:
         with self._lock:
             with self.db:
                 row = self.db.execute(
-                    "SELECT kind, claim, rationale, status, tags, project FROM entries WHERE id = ?",
+                    "SELECT kind, claim, rationale, status, tags, project, source_agent"
+                    " FROM entries WHERE id = ?",
                     (entry_id,),
                 ).fetchone()
                 if row is None:
                     raise LookupError(f"no entry {entry_id}")
-                kind, old_claim, old_rationale, old_status, old_tags_json, old_project = row
+                (
+                    kind,
+                    old_claim,
+                    old_rationale,
+                    old_status,
+                    old_tags_json,
+                    old_project,
+                    old_source_agent,
+                ) = row
                 if self.mirror_dir is not None:
                     old_key = _mirror_key(entry_id, kind, old_claim, old_project)
                 new_claim = claim if claim is not None else old_claim
-                new_rationale = rationale if rationale is not None else old_rationale
+                if rationale is _UNSET:
+                    new_rationale = old_rationale
+                elif rationale is None:
+                    new_rationale = None
+                else:
+                    new_rationale = rationale
                 effective_tags = new_tags if new_tags is not None else json.loads(old_tags_json)
-                effective_project = explicit_project if explicit_project is not None else old_project
+                if project is _UNSET:
+                    effective_project = old_project
+                elif project is None:
+                    effective_project = None
+                else:
+                    effective_project = project.strip() or None
+                effective_source_agent = (
+                    source_agent if source_agent is not None else old_source_agent
+                )
                 content_changed = (
                     normalize_claim(new_claim) != normalize_claim(old_claim)
                     or new_rationale != old_rationale
@@ -948,13 +973,14 @@ class Store:
                             )
                     self.db.execute(
                         "UPDATE entries SET claim = ?, rationale = ?, status = ?, "
-                        "tags = ?, project = ?, updated_at = ? WHERE id = ?",
+                        "tags = ?, project = ?, source_agent = ?, updated_at = ? WHERE id = ?",
                         (
                             new_claim,
                             new_rationale,
                             new_status,
                             json.dumps(effective_tags),
                             effective_project,
+                            effective_source_agent,
                             _now(),
                             entry_id,
                         ),
@@ -1024,7 +1050,7 @@ class Store:
                     kind,  # inherited
                     effective_tags,
                     entry_id,  # supersedes_id -> old entry
-                    source_agent,
+                    effective_source_agent,
                     source_session,
                     None,
                     source_host,
@@ -1111,6 +1137,7 @@ class Store:
         query: str,
         *,
         limit: int = 8,
+        offset: int = 0,
         tags=None,
         include_superseded: bool = False,
         since=None,
@@ -1127,6 +1154,8 @@ class Store:
             raise ValueError(f"query exceeds {MAX_QUERY_CHARS} characters")
         if not isinstance(limit, int) or isinstance(limit, bool):
             raise ValueError("limit must be an integer")
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise ValueError("offset must be a non-negative integer")
         limit = max(1, min(100, limit))
         _validate_text(project, "project", MAX_META_CHARS, required=project is not None)
         _validate_text(kind, "kind", MAX_KIND_CHARS, required=kind is not None)
@@ -1157,7 +1186,7 @@ class Store:
                 return []  # empty store: don't wake the embedder for nothing
         # Embed outside the lock (see remember).
         qvec = self._embed_checked(query)
-        pool = max(50, limit * 4)
+        pool = max(50, (offset + limit) * 4)
         entry_clauses: list[str] = []
         entry_params: list = []
         if effective_status != "all":
@@ -1231,6 +1260,7 @@ class Store:
                 source_agent=source_agent,
                 source_host=source_host,
                 source_os=source_os,
+                offset=offset,
             )
 
     def _hydrate(
@@ -1246,6 +1276,7 @@ class Store:
         source_agent: str | None = None,
         source_host: str | None = None,
         source_os: str | None = None,
+        offset: int = 0,
     ):
         if not scores:
             return []
@@ -1280,7 +1311,7 @@ class Store:
                 continue
             results.append(entry)
         results.sort(key=lambda r: (-r["score"], r["id"]))
-        return results[:limit]
+        return results[offset : offset + limit]
 
     def get(self, entry_id: int, *, include_chain: bool = False) -> dict | None:
         if not isinstance(entry_id, int) or isinstance(entry_id, bool):

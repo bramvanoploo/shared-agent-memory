@@ -656,7 +656,13 @@ def test_mcp_authenticated_full_tool_lifecycle(store, monkeypatch):
                     await session.initialize()
                     r1 = await session.call_tool(
                         "remember",
-                        {"claim": "MCP alpha lifecycle.", "tags": ["alpha"], "source_agent": "pi"},
+                        {
+                            "claim": "MCP alpha lifecycle.",
+                            "tags": ["alpha"],
+                            "source_agent": "pi",
+                            "rationale": "mcp keeps rationale",
+                            "project": "mcp-proj",
+                        },
                     )
                     id1 = json.loads(r1.content[0].text)["id"]
                     r2 = await session.call_tool(
@@ -675,6 +681,13 @@ def test_mcp_authenticated_full_tool_lifecycle(store, monkeypatch):
                         ).content[0].text
                     )
                     assert rev["created"] is False and rev["status"] == "rejected"
+                    # MCP omitted rationale/project/source_agent must not clear them.
+                    kept = json.loads(
+                        (await session.call_tool("get", {"id": id1})).content[0].text
+                    )
+                    assert kept["rationale"] == "mcp keeps rationale"
+                    assert kept["project"] == "mcp-proj"
+                    assert kept["source_agent"] == "pi"
 
                     # Recall filters: default active only, include_superseded, tags, since.
                     active = json.loads(

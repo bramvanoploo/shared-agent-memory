@@ -224,6 +224,83 @@ def test_static_ui_routes_and_security_headers(store, tmp_path, monkeypatch):
     assert c.get("/assets/..%2findex.html").status_code == 404
 
 
+def test_api_revise_clear_semantics_and_source_agent(store):
+    c = _client(store)
+    rid = c.post(
+        "/api/remember",
+        json={
+            "claim": "REST clear me.",
+            "rationale": "old why",
+            "project": "proj-a",
+            "source_agent": "opencode",
+        },
+    ).json()["id"]
+
+    # Omitted fields are inherited.
+    r0 = c.post("/api/revise", json={"id": rid, "tags": ["kept"]})
+    assert r0.status_code == 200 and r0.json()["created"] is False
+    e0 = c.get(f"/api/entry/{rid}").json()
+    assert e0["rationale"] == "old why" and e0["project"] == "proj-a"
+
+    # Explicit null rationale clears -> successor with rationale None.
+    r1 = c.post("/api/revise", json={"id": rid, "rationale": None})
+    assert r1.status_code == 200 and r1.json()["created"] is True
+    sid = r1.json()["id"]
+    e1 = c.get(f"/api/entry/{sid}").json()
+    assert e1["rationale"] is None and e1["project"] == "proj-a"
+
+    # Explicit null project clears in place when the claim is unchanged.
+    r2 = c.post("/api/revise", json={"id": sid, "project": None})
+    assert r2.status_code == 200 and r2.json()["created"] is False
+    assert c.get(f"/api/entry/{sid}").json()["project"] is None
+
+    # Empty/whitespace strings also clear.
+    r3 = c.post("/api/revise", json={"id": sid, "rationale": "new why"})
+    assert r3.status_code == 200 and r3.json()["created"] is True
+    r4 = c.post("/api/revise", json={"id": r3.json()["id"], "rationale": "   "})
+    assert r4.status_code == 200 and r4.json()["created"] is True
+    assert c.get(f"/api/entry/{r4.json()['id']}").json()["rationale"] is None
+
+    pid = c.post(
+        "/api/remember", json={"claim": "REST clear project.", "project": "proj-b"}
+    ).json()["id"]
+    rp = c.post("/api/revise", json={"id": pid, "project": "  "})
+    assert rp.status_code == 200 and rp.json()["created"] is False
+    assert c.get(f"/api/entry/{pid}").json()["project"] is None
+
+    # source_agent updates in place; omitted/null leaves it unchanged.
+    rid2 = r4.json()["id"]
+    r5 = c.post("/api/revise", json={"id": rid2, "source_agent": "pi"})
+    assert r5.status_code == 200 and r5.json()["created"] is False
+    assert c.get(f"/api/entry/{rid2}").json()["source_agent"] == "pi"
+    r6 = c.post("/api/revise", json={"id": rid2, "source_agent": None, "tags": ["x"]})
+    assert r6.status_code == 200
+    assert c.get(f"/api/entry/{rid2}").json()["source_agent"] == "pi"
+
+
+def test_api_recall_offset(store):
+    c = _client(store)
+    for i in range(5):
+        store.remember(f"offset probe entry {i}.")
+    full = c.post("/api/recall", json={"query": "offset probe", "limit": 10}).json()
+    assert "total" not in full
+    full_ids = [e["id"] for e in full["results"]]
+    assert len(full_ids) == 5
+
+    page = c.post("/api/recall", json={"query": "offset probe", "limit": 2, "offset": 2}).json()
+    assert "total" not in page
+    assert [e["id"] for e in page["results"]] == full_ids[2:4]
+
+    beyond = c.post("/api/recall", json={"query": "offset probe", "limit": 2, "offset": 99}).json()
+    assert beyond == {"results": []}
+
+    for bad in (-1, True, "1", 1.5):
+        assert (
+            c.post("/api/recall", json={"query": "offset probe", "offset": bad}).status_code
+            == 400
+        )
+
+
 def test_unbuilt_ui_returns_503(store, tmp_path, monkeypatch):
     import memstore.service as svc
 

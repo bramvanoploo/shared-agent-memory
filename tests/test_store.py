@@ -1882,3 +1882,64 @@ def test_facets(store):
         {"value": "old-tag", "count": 1},
         {"value": "ui", "count": 1},
     ]
+
+
+def test_revise_unset_inherits_and_none_clears(store):
+    from memstore.store import _UNSET
+
+    old = store.remember(
+        "Use WAL.", rationale="faster", project="proj-a", source_agent="opencode"
+    )
+    inherited = store.revise(
+        old["id"], claim="Use WAL mode.", rationale=_UNSET, project=_UNSET
+    )
+    assert inherited["created"] is True
+    got = store.get(inherited["id"])
+    assert got["rationale"] == "faster" and got["project"] == "proj-a"
+
+    # Explicit None clears rationale (content change -> successor).
+    cleared = store.revise(inherited["id"], rationale=None)
+    assert cleared["created"] is True
+    assert store.get(cleared["id"])["rationale"] is None
+    assert store.get(cleared["id"])["project"] == "proj-a"
+
+    # Explicit None clears project in place when content is unchanged.
+    moved = store.revise(cleared["id"], project=None)
+    assert moved["created"] is False and moved["id"] == cleared["id"]
+    assert store.get(cleared["id"])["project"] is None
+
+
+def test_revise_source_agent_in_place_and_none_unchanged(store):
+    old = store.remember("Agent-owned.", source_agent="opencode", rationale="keep")
+    r = store.revise(old["id"], source_agent="pi")
+    assert r["created"] is False and r["id"] == old["id"]
+    assert store.get(old["id"])["source_agent"] == "pi"
+
+    store.revise(old["id"], status="rejected", source_agent=None)
+    got = store.get(old["id"])
+    assert got["source_agent"] == "pi" and got["rationale"] == "keep"
+
+    # Content revision with source_agent omitted inherits the old value.
+    e = store.remember("Keep agent.", source_agent="antigravity")
+    succ = store.revise(e["id"], claim="Keep agent revised.")
+    assert store.get(succ["id"])["source_agent"] == "antigravity"
+
+
+def test_recall_offset_pages_disjointly(store):
+    for i in range(7):
+        store.remember(f"paged token entry number {i}.")
+    full = store.recall("paged token", limit=10)
+    full_ids = [e["id"] for e in full]
+    assert len(full_ids) == 7
+
+    p1 = store.recall("paged token", limit=3, offset=0)
+    p2 = store.recall("paged token", limit=3, offset=3)
+    p3 = store.recall("paged token", limit=3, offset=6)
+    ids = [e["id"] for e in p1 + p2 + p3]
+    assert ids == full_ids
+    assert len(set(ids)) == 7
+
+    assert store.recall("paged token", offset=len(full_ids)) == []
+    assert store.recall("paged token", offset=100) == []
+    with pytest.raises(ValueError):
+        store.recall("paged token", offset=-1)

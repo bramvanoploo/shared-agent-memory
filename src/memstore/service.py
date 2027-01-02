@@ -28,7 +28,7 @@ from starlette.responses import JSONResponse, FileResponse, Response
 from starlette.routing import Route
 
 from memstore.embed import EmbedderClient, EmbedderError, build_store
-from memstore.store import EmbeddingDimensionError, Store
+from memstore.store import _UNSET, EmbeddingDimensionError, Store
 
 _INSTRUCTIONS = (
     "Shared memory across agents (OpenCode, pi, Antigravity). "
@@ -375,11 +375,11 @@ def build_mcp(server: MCPServer, store: Store) -> None:
             store.revise,
             id,
             claim=claim,
-            rationale=rationale,
+            rationale=_UNSET if rationale is None else rationale,
             tags=tags,
             status=status,
             source_session=source_session,
-            project=project,
+            project=_UNSET if project is None else project,
             **prov,
         )
 
@@ -447,8 +447,10 @@ def _req_str(body: dict, key: str) -> str:
     return v
 
 
-def _opt_str(body: dict, key: str) -> str | None:
-    v = body.get(key)
+def _opt_str(body: dict, key: str, default=None):
+    if key not in body:
+        return default
+    v = body[key]
     if v is None:
         return None
     if not isinstance(v, str):
@@ -572,6 +574,9 @@ def create_app(
             limit = body.get("limit", 8)
             if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
                 raise _BadRequest("limit must be an integer between 1 and 100")
+            offset = body.get("offset", 0)
+            if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+                raise _BadRequest("offset must be a non-negative integer")
             status = body.get("status")
             if status is not None and not isinstance(status, str):
                 raise _BadRequest("status must be a string")
@@ -579,6 +584,7 @@ def create_app(
                 store.recall,
                 query,
                 limit=limit,
+                offset=offset,
                 tags=_opt_tags(body, "tags"),
                 include_superseded=_opt_bool(body, "include_superseded"),
                 since=_opt_str(body, "since"),
@@ -612,15 +618,21 @@ def create_app(
                 source_os=_opt_str(body, "source_os"),
                 source_os_version=_opt_str(body, "source_os_version"),
             )
+            rationale = _opt_str(body, "rationale", default=_UNSET)
+            if rationale is not _UNSET and (rationale is None or not rationale.strip()):
+                rationale = None
+            project = _opt_str(body, "project", default=_UNSET)
+            if project is not _UNSET and (project is None or not project.strip()):
+                project = None
             result = await run_in_threadpool(
                 store.revise,
                 entry_id,
                 claim=_opt_str(body, "claim"),
-                rationale=_opt_str(body, "rationale"),
+                rationale=rationale,
                 tags=_opt_tags(body, "tags"),
                 status=_opt_str(body, "status"),
                 source_session=_opt_str(body, "source_session"),
-                project=_opt_str(body, "project"),
+                project=project,
                 **prov,
             )
         except _BadRequest as e:

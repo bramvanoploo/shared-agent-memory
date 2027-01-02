@@ -241,21 +241,23 @@ def main():
                 )
             )
     elif args.cmd == "revise":
+        payload = {
+            "id": args.id,
+            "claim": args.claim,
+            "rationale": args.rationale,
+            "status": args.status,
+            "tags": tags(args.tags),
+            "source_agent": args.agent,
+            "source_session": args.session,
+            "source_host": args.host,
+            "source_os": args.source_os,
+            "source_os_version": args.os_version,
+            "project": args.project,
+        }
+        # Omitted CLI flags stay omitted so REST keeps inherited fields.
         r = post(
             "/api/revise",
-            {
-                "id": args.id,
-                "claim": args.claim,
-                "rationale": args.rationale,
-                "status": args.status,
-                "tags": tags(args.tags),
-                "source_agent": args.agent,
-                "source_session": args.session,
-                "source_host": args.host,
-                "source_os": args.source_os,
-                "source_os_version": args.os_version,
-                "project": args.project,
-            },
+            {k: v for k, v in payload.items() if v is not None},
             extra_headers=_default_provenance_headers(),
         )
         kind = "successor created" if r["created"] else "updated in place"
