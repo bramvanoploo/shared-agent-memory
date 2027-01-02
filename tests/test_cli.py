@@ -7,7 +7,7 @@ import time
 
 import pytest
 
-CLI = os.path.join(os.path.dirname(__file__), "..", "bin", "sam")
+CLI = os.path.join(os.path.dirname(__file__), "..", "bin", "mem")
 
 
 def _serve(store):
@@ -95,14 +95,14 @@ def test_cli_connection_refused():
     r = mem(["recall", "anything"], "http://127.0.0.1:1")
     assert r.returncode == 1
     assert len(r.stderr.strip().splitlines()) == 1  # one-line message
-    assert r.stderr.startswith("sam:")
+    assert r.stderr.startswith("mem:")
 
 
 def test_cli_export_unwritable_path(server_url, tmp_path):
     r = mem(["export", str(tmp_path / "no-such-dir" / "m.md")], server_url)
     assert r.returncode == 1
     assert len(r.stderr.strip().splitlines()) == 1
-    assert r.stderr.startswith("sam:") and "cannot write" in r.stderr
+    assert r.stderr.startswith("mem:") and "cannot write" in r.stderr
 
 
 def test_cli_non_json_response_fails_one_line():
@@ -125,7 +125,7 @@ def test_cli_non_json_response_fails_one_line():
         r = mem(["recall", "anything"], url)
         assert r.returncode == 1
         assert len(r.stderr.strip().splitlines()) == 1
-        assert r.stderr.startswith("sam:")
+        assert r.stderr.startswith("mem:")
     finally:
         srv.shutdown()
 

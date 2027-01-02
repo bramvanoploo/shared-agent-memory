@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""sam — thin CLI for the shared agent memory service. Stdlib only (no deps).
+"""mem — thin CLI for the shared agent memory service. Stdlib only (no deps).
 
 Env MEMORY_URL (default http://127.0.0.1:8787) and MEMORY_API_KEY (bearer
 token, when the service requires one). Exit 0 on success,
@@ -88,7 +88,7 @@ def _format_os(source_os, source_os_version):
 
 
 def fail(msg):
-    print("sam: " + " ".join(str(msg).split()), file=sys.stderr)
+    print("mem: " + " ".join(str(msg).split()), file=sys.stderr)
     sys.exit(1)
 
 
@@ -134,7 +134,7 @@ def tags(value):
 
 
 def main():
-    p = argparse.ArgumentParser(prog="sam", description="Shared agent memory CLI")
+    p = argparse.ArgumentParser(prog="mem", description="Shared agent memory CLI")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     sp = sub.add_parser("remember", help="record a decision/conclusion")
