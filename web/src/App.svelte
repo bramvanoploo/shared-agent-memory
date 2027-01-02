@@ -97,6 +97,7 @@
   let facets = $state<FacetsResponse | null>(null);
   let entries = $state<MemoryEntry[]>([]);
   let hybridCache = $state<MemoryEntry[] | null>(null);
+  let resultsHybrid = $state(false);
   let total = $state(0);
   let loadingList = $state(false);
   let banner = $state<{
@@ -145,6 +146,7 @@
   function clearPrivateState() {
     entries = [];
     hybridCache = null;
+    resultsHybrid = false;
     total = 0;
     facets = null;
     selectedId = null;
@@ -250,7 +252,7 @@
     if (activeQuery.trim()) {
       chips.push({
         key: 'q',
-        label: `Search (${searchMode}): "${activeQuery.trim()}"`,
+        label: `Search (${resultsHybrid ? 'hybrid' : 'keyword'}): "${activeQuery.trim()}"`,
         clear: () => {
           searchDraft = '';
           activeQuery = '';
@@ -293,7 +295,7 @@
     return chips;
   });
 
-  const isHybridResults = $derived(Boolean(activeQuery.trim()) && searchMode === 'hybrid');
+  const isHybridResults = $derived(resultsHybrid);
   const totalPages = $derived(Math.max(1, Math.ceil(total / PAGE_SIZE)));
 
   function statusVariant(status: MemoryEntry['status']): 'success' | 'warning' | 'destructive' {
@@ -348,12 +350,13 @@
     facets = data;
   }
 
-  async function fetchEntries(opts?: { reuseHybrid?: boolean }) {
+  async function fetchEntries(opts?: { reuseHybrid?: boolean; keywordOnly?: boolean }) {
     if (authRequired && !authenticated) return;
     const trimmed = activeQuery.trim();
-    const hybrid = Boolean(trimmed) && searchMode === 'hybrid';
+    const hybrid = !opts?.keywordOnly && Boolean(trimmed) && searchMode === 'hybrid';
 
     if (opts?.reuseHybrid && hybrid && hybridCache) {
+      resultsHybrid = true;
       entries = [...hybridCache].sort((a, b) => compareHybrid(a, b, sortOption));
       return;
     }
@@ -364,6 +367,7 @@
 
     banner = null;
     loadingList = true;
+    resultsHybrid = hybrid;
     try {
       if (hybrid) {
         const res = await api.recall(
@@ -937,7 +941,11 @@
               bind:value={sortOption}
               onchange={() => {
                 page = 0;
-                void fetchEntries({ reuseHybrid: true });
+                if (resultsHybrid) {
+                  if (hybridCache) void fetchEntries({ reuseHybrid: true });
+                } else {
+                  void fetchEntries({ keywordOnly: true });
+                }
               }}
             />
           </div>
@@ -1122,43 +1130,7 @@
               {/each}
             </div>
 
-            {#if isHybridResults}
-              <nav
-                class="flex items-center justify-between pt-2"
-                aria-label="Hybrid result pagination"
-                data-testid="hybrid-pagination"
-              >
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={hybridOffset === 0}
-                  onclick={() => {
-                    hybridOffset = Math.max(0, hybridOffset - HYBRID_PAGE_SIZE);
-                    void fetchEntries();
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                >
-                  <ChevronLeft class="size-3.5" />
-                  <span>Previous</span>
-                </Button>
-                <span class="text-[11px] text-muted-foreground">
-                  Match page {Math.floor(hybridOffset / HYBRID_PAGE_SIZE) + 1}
-                </span>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={entries.length < HYBRID_PAGE_SIZE}
-                  onclick={() => {
-                    hybridOffset += HYBRID_PAGE_SIZE;
-                    void fetchEntries();
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                  }}
-                >
-                  <span>Next</span>
-                  <ChevronRight class="size-3.5" />
-                </Button>
-              </nav>
-            {:else if totalPages > 1}
+            {#if !isHybridResults && totalPages > 1}
               <nav class="flex items-center justify-between pt-2" aria-label="Pagination">
                 <Button
                   variant="outline"
@@ -1191,6 +1163,44 @@
                 </Button>
               </nav>
             {/if}
+          {/if}
+
+          {#if isHybridResults && !loadingList && (entries.length > 0 || hybridOffset > 0)}
+            <nav
+              class="flex items-center justify-between pt-2"
+              aria-label="Hybrid result pagination"
+              data-testid="hybrid-pagination"
+            >
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={hybridOffset === 0}
+                onclick={() => {
+                  hybridOffset = Math.max(0, hybridOffset - HYBRID_PAGE_SIZE);
+                  void fetchEntries();
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              >
+                <ChevronLeft class="size-3.5" />
+                <span>Previous</span>
+              </Button>
+              <span class="text-[11px] text-muted-foreground">
+                Match page {Math.floor(hybridOffset / HYBRID_PAGE_SIZE) + 1}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={entries.length < HYBRID_PAGE_SIZE}
+                onclick={() => {
+                  hybridOffset += HYBRID_PAGE_SIZE;
+                  void fetchEntries();
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+              >
+                <span>Next</span>
+                <ChevronRight class="size-3.5" />
+              </Button>
+            </nav>
           {/if}
         </section>
 

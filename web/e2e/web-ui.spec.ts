@@ -149,6 +149,79 @@ test.describe('shared-agent-memory web UI (open mode)', () => {
     await expect(page.getByTestId('detail-panel')).toHaveCount(0);
   });
 
+  test('sorting after switching to hybrid without submit does not run recall', async ({
+    page,
+  }) => {
+    await page.goto(OPEN_URL);
+    await expect(page.getByTestId('entry-list')).toBeVisible();
+    await selectOption(page, 'search-mode', 'Keyword only');
+    await page.locator('#search-input').fill('sqlite');
+    await page.getByTestId('search-submit').click();
+    await expect(page.getByTestId('results-meta')).toHaveText('Showing 1–1 of 1');
+
+    let recallCalls = 0;
+    page.on('request', (req) => {
+      if (req.url().includes('/api/recall')) recallCalls += 1;
+    });
+    await selectOption(page, 'search-mode', 'Hybrid (semantic)');
+    await expect(page.getByTestId('results-meta')).toHaveText('Showing 1–1 of 1');
+    await expect(page.getByTestId('hybrid-pagination')).toHaveCount(0);
+    await selectOption(page, 'filter-sort', 'Oldest first');
+    await expect(page.getByTestId('results-meta')).toHaveText('Showing 1–1 of 1');
+    expect(recallCalls).toBe(0);
+  });
+
+  test('empty hybrid next page keeps the pager so Previous returns to results', async ({
+    page,
+  }) => {
+    await page.route('**/api/recall', async (route) => {
+      const body = route.request().postDataJSON() as { offset?: number };
+      const results =
+        (body.offset ?? 0) === 0
+          ? Array.from({ length: 50 }, (_, i) => ({
+              id: 1000 + i,
+              kind: 'fact',
+              claim: `Mock hybrid match ${i}`,
+              rationale: null,
+              status: 'active',
+              supersedes_id: null,
+              tags: [],
+              source_agent: null,
+              source_session: null,
+              source_ref: null,
+              source_host: null,
+              source_os: null,
+              source_os_version: null,
+              project: null,
+              created_at: '2027-01-01T00:00:00Z',
+              updated_at: '2027-01-01T00:00:00Z',
+              score: 1,
+            }))
+          : [];
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ results }),
+      });
+    });
+    await page.goto(OPEN_URL);
+    await expect(page.getByTestId('entry-list')).toBeVisible();
+    await page.locator('#search-input').fill('mock');
+    await page.getByTestId('search-submit').click();
+    await expect(page.getByTestId('results-meta')).toContainText('50 hybrid matches');
+
+    const next = page.getByTestId('hybrid-pagination').getByRole('button', { name: 'Next' });
+    await expect(next).toBeEnabled();
+    await next.click();
+    await expect(page.getByTestId('entry-list')).toHaveCount(0);
+    await expect(page.getByTestId('hybrid-pagination')).toBeVisible();
+    const prev = page.getByTestId('hybrid-pagination').getByRole('button', { name: 'Previous' });
+    await expect(prev).toBeEnabled();
+    await prev.click();
+    await expect(page.getByTestId('entry-list')).toBeVisible();
+    await expect(page.getByTestId('results-meta')).toContainText('50 hybrid matches');
+  });
+
   test('401 after open-mode boot clears private state and re-prompts for API key', async ({
     page,
   }) => {
