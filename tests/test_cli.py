@@ -83,6 +83,30 @@ def test_cli_revise(server_url):
     assert "revised wording." in r3.stdout
 
 
+def test_cli_revise_preserves_omitted_rationale_and_project(server_url):
+    r = mem(
+        [
+            "remember",
+            "--claim",
+            "keep fields.",
+            "--rationale",
+            "original why",
+            "--project",
+            "proj-cli",
+        ],
+        server_url,
+    )
+    assert r.returncode == 0, r.stderr
+    eid = re.search(r"#(\d+)", r.stdout).group(1)
+    r2 = mem(["revise", eid, "--claim", "keep fields revised.", "--agent", "test"], server_url)
+    assert r2.returncode == 0, r2.stderr
+    new_id = re.search(r"#(\d+)", r2.stdout).group(1)
+    show = mem(["show", new_id], server_url)
+    assert show.returncode == 0, show.stderr
+    assert "rationale: original why" in show.stdout
+    assert "project: proj-cli" in show.stdout
+
+
 def test_cli_export(server_url, tmp_path):
     mem(["remember", "--claim", "exported claim."], server_url)
     out = tmp_path / "m.md"

@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from memstore import reembed
+from memstore.embed import EmbedderClient, EmbedderError
 from memstore.store import Store
 
 
@@ -183,6 +184,46 @@ def test_reembed_migrates_legacy_v1_schema(tmp_path):
         assert hits[0]["project"] == "demo-app"
     finally:
         s.close()
+
+
+def test_reembed_cli_error_paths(tmp_path, monkeypatch):
+    # batch-size must be positive (checked before anything else)
+    with pytest.raises(SystemExit) as ei:
+        reembed.main(
+            ["--db", str(tmp_path / "any.db"), "--embed-url", "http://127.0.0.1:1", "--batch-size", "0"]
+        )
+    assert "batch_size must be a positive integer" in str(ei.value)
+
+    # missing database
+    with pytest.raises(SystemExit) as ei:
+        reembed.main(["--db", str(tmp_path / "nope.db"), "--embed-url", "http://127.0.0.1:1"])
+    assert "database not found" in str(ei.value)
+
+    # embedder failure surfaces as a one-line SystemExit message
+    db_path = tmp_path / "err.db"
+    s = Store(db_path, lambda t: [0.1] * 4, dim=4)
+    s.remember("Keep me.")
+    s.close()
+
+    def boom(self, texts):
+        raise EmbedderError("embedder request failed: boom")
+
+    monkeypatch.setattr(EmbedderClient, "embed", boom)
+    with pytest.raises(SystemExit) as ei:
+        reembed.main(["--db", str(db_path), "--embed-url", "http://127.0.0.1:9"])
+    assert "reembed failed: embedder request failed: boom" in str(ei.value)
+
+
+def test_reembed_cli_dry_run_print(tmp_path, capsys, monkeypatch):
+    db_path = tmp_path / "drycli.db"
+    s = Store(db_path, lambda t: [0.1] * 4, dim=4)
+    s.remember("Dry CLI entry.")
+    s.close()
+
+    monkeypatch.setattr(EmbedderClient, "embed", lambda self, texts: [[0.5] * 8 for _ in texts])
+    reembed.main(["--db", str(db_path), "--embed-url", "http://127.0.0.1:9", "--dry-run"])
+    out = capsys.readouterr().out
+    assert "dry run: would re-embed 1 entries at 8 dims" in out
 
 
 def test_reembed_dry_run_makes_no_changes(tmp_path):

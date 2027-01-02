@@ -35,6 +35,8 @@ class _StubHandler(BaseHTTPRequestHandler):
             texts = [texts]
         if self.mode == "short":
             data = [{"embedding": [0.5, 0.5], "index": 0}]
+        elif self.mode == "no-embedding":
+            data = [{"index": i} for i in range(len(texts))]
         elif self.mode == "missing":
             payload = json.dumps({"foo": texts}).encode()
             self.send_response(200)
@@ -122,7 +124,7 @@ def test_embed_shape_mismatch_raises():
         srv.shutdown()
 
 
-@pytest.mark.parametrize("mode", ["garbage", "nan", "missing"])
+@pytest.mark.parametrize("mode", ["garbage", "nan", "missing", "no-embedding"])
 def test_embed_malformed_responses_raise(mode):
     srv = _make_server(mode)
     client = EmbedderClient(f"http://127.0.0.1:{srv.server_address[1]}", timeout=5.0)

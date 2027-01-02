@@ -1,6 +1,6 @@
 [project]
 name = "memstore"
-version = "0.3.1"
+version = "0.4.0"
 requires-python = ">=3.12"
 dependencies = ["mcp>=2", "sqlite-vec", "uvicorn"]
 
@@ -22,3 +22,4 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/memstore"]
+artifacts = ["src/memstore/web/**"]

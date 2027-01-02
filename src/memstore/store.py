@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import struct
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from datetime import datetime, timezone
 
@@ -28,12 +29,91 @@ MAX_META_CHARS = 256
 SIMILAR_MAX_DISTANCE = 0.12
 SIMILAR_LIMIT = 3
 
+_UNSET = object()  # distinguishes omitted from explicitly cleared in revise
+
 _ENTRY_COLS = (
     "id, kind, claim, rationale, status, supersedes_id, tags,"
     " source_agent, source_session, source_ref,"
     " source_host, source_os, source_os_version, project,"
     " created_at, updated_at"
 )
+
+_ENTRY_COLS_E = ", ".join(f"e.{col.strip()}" for col in _ENTRY_COLS.split(","))
+
+_LIST_SORTS = {
+    "created_desc": "e.created_at DESC, e.id DESC",
+    "created_asc": "e.created_at ASC, e.id ASC",
+    "updated_desc": "e.updated_at DESC, e.id DESC",
+    "updated_asc": "e.updated_at ASC, e.id ASC",
+    "id_desc": "e.id DESC",
+    "id_asc": "e.id ASC",
+    "kind_asc": "LOWER(e.kind) ASC, e.created_at DESC, e.id DESC",
+    "project_asc": "(e.project IS NULL) ASC, LOWER(e.project) ASC, e.created_at DESC, e.id DESC",
+}
+
+
+@dataclass
+class ListFilters:
+    status: str | None = "active"
+    tags: list[str] | None = None
+    since: str | None = None
+    project: str | None = None
+    kind: str | None = None
+    source_agent: str | None = None
+    source_host: str | None = None
+    source_os: str | None = None
+
+
+@dataclass
+class ListQuery:
+    from_sql: str
+    clauses: list[str]
+    params: list
+    order_sql: str
+    limit: int
+    cursor: tuple[str, int] | None
+    offset: int
+
+
+def _validate_status(status) -> None:
+    if status not in (None, "all", "active", "superseded", "rejected"):
+        raise ValueError(
+            f"status must be 'active', 'superseded', 'rejected', or 'all' (got {status!r})"
+        )
+
+
+def _filter_clauses(filters: ListFilters) -> tuple[list[str], list]:
+    clauses: list[str] = []
+    params: list = []
+    if filters.status not in (None, "all"):
+        clauses.append("e.status = ?")
+        params.append(filters.status)
+    if filters.project is not None:
+        clauses.append("e.project = ?")
+        params.append(filters.project)
+    if filters.kind is not None:
+        clauses.append("e.kind = ?")
+        params.append(filters.kind)
+    if filters.source_agent is not None:
+        clauses.append("e.source_agent = ?")
+        params.append(filters.source_agent)
+    if filters.source_host is not None:
+        clauses.append("e.source_host = ?")
+        params.append(filters.source_host)
+    if filters.source_os is not None:
+        clauses.append("e.source_os = ?")
+        params.append(filters.source_os)
+    if filters.tags:
+        tag_ph = ",".join("?" for _ in filters.tags)
+        clauses.append(
+            f"EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value IN ({tag_ph}))"
+        )
+        params.extend(filters.tags)
+    if filters.since is not None:
+        clauses.append("e.created_at >= ?")
+        params.append(filters.since)
+    return clauses, params
+
 
 _MIRROR_SELECT = (
     "SELECT id, kind, claim, rationale, status, supersedes_id, tags,"
@@ -847,7 +927,7 @@ class Store:
         entry_id: int,
         *,
         claim=None,
-        rationale=None,
+        rationale=_UNSET,
         tags=None,
         status=None,
         source_agent=None,
@@ -855,26 +935,27 @@ class Store:
         source_host=None,
         source_os=None,
         source_os_version=None,
-        project=None,
+        project=_UNSET,
     ) -> dict:
         if status is not None:
             if status not in ("active", "superseded", "rejected"):
                 raise ValueError(
                     f"status must be 'active', 'superseded', or 'rejected' (got {status!r})"
                 )
-            if claim is not None or rationale is not None:
+            if claim is not None or rationale is not _UNSET:
                 raise ValueError(
                     "status is an in-place edit; it cannot be combined with claim/rationale changes"
                 )
         _validate_text(claim, "claim", MAX_CLAIM_CHARS, required=claim is not None)
-        _validate_text(rationale, "rationale", MAX_RATIONALE_CHARS)
+        if rationale is not _UNSET:
+            _validate_text(rationale, "rationale", MAX_RATIONALE_CHARS)
         _validate_text(source_agent, "source_agent", MAX_META_CHARS)
         _validate_text(source_session, "source_session", MAX_META_CHARS)
         _validate_text(source_host, "source_host", MAX_META_CHARS)
         _validate_text(source_os, "source_os", MAX_META_CHARS)
         _validate_text(source_os_version, "source_os_version", MAX_META_CHARS)
-        _validate_text(project, "project", MAX_META_CHARS)
-        explicit_project = project.strip() if isinstance(project, str) and project.strip() else None
+        if project is not _UNSET:
+            _validate_text(project, "project", MAX_META_CHARS)
         new_tags = _normalize_tags(tags) if tags is not None else None
         result = None
         old_key = None
@@ -882,18 +963,40 @@ class Store:
         with self._lock:
             with self.db:
                 row = self.db.execute(
-                    "SELECT kind, claim, rationale, status, tags, project FROM entries WHERE id = ?",
+                    "SELECT kind, claim, rationale, status, tags, project, source_agent"
+                    " FROM entries WHERE id = ?",
                     (entry_id,),
                 ).fetchone()
                 if row is None:
                     raise LookupError(f"no entry {entry_id}")
-                kind, old_claim, old_rationale, old_status, old_tags_json, old_project = row
+                (
+                    kind,
+                    old_claim,
+                    old_rationale,
+                    old_status,
+                    old_tags_json,
+                    old_project,
+                    old_source_agent,
+                ) = row
                 if self.mirror_dir is not None:
                     old_key = _mirror_key(entry_id, kind, old_claim, old_project)
                 new_claim = claim if claim is not None else old_claim
-                new_rationale = rationale if rationale is not None else old_rationale
+                if rationale is _UNSET:
+                    new_rationale = old_rationale
+                elif rationale is None:
+                    new_rationale = None
+                else:
+                    new_rationale = rationale
                 effective_tags = new_tags if new_tags is not None else json.loads(old_tags_json)
-                effective_project = explicit_project if explicit_project is not None else old_project
+                if project is _UNSET:
+                    effective_project = old_project
+                elif project is None:
+                    effective_project = None
+                else:
+                    effective_project = project.strip() or None
+                effective_source_agent = (
+                    source_agent if source_agent is not None else old_source_agent
+                )
                 content_changed = (
                     normalize_claim(new_claim) != normalize_claim(old_claim)
                     or new_rationale != old_rationale
@@ -930,13 +1033,14 @@ class Store:
                             )
                     self.db.execute(
                         "UPDATE entries SET claim = ?, rationale = ?, status = ?, "
-                        "tags = ?, project = ?, updated_at = ? WHERE id = ?",
+                        "tags = ?, project = ?, source_agent = ?, updated_at = ? WHERE id = ?",
                         (
                             new_claim,
                             new_rationale,
                             new_status,
                             json.dumps(effective_tags),
                             effective_project,
+                            effective_source_agent,
                             _now(),
                             entry_id,
                         ),
@@ -1006,7 +1110,7 @@ class Store:
                     kind,  # inherited
                     effective_tags,
                     entry_id,  # supersedes_id -> old entry
-                    source_agent,
+                    effective_source_agent,
                     source_session,
                     None,
                     source_host,
@@ -1093,10 +1197,16 @@ class Store:
         query: str,
         *,
         limit: int = 8,
+        offset: int = 0,
         tags=None,
         include_superseded: bool = False,
         since=None,
         project: str | None = None,
+        kind: str | None = None,
+        source_agent: str | None = None,
+        source_host: str | None = None,
+        source_os: str | None = None,
+        status: str | None = None,
     ) -> list[dict]:
         if not isinstance(query, str):
             raise ValueError("query must be a string")
@@ -1104,50 +1214,69 @@ class Store:
             raise ValueError(f"query exceeds {MAX_QUERY_CHARS} characters")
         if not isinstance(limit, int) or isinstance(limit, bool):
             raise ValueError("limit must be an integer")
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise ValueError("offset must be a non-negative integer")
         limit = max(1, min(100, limit))
         _validate_text(project, "project", MAX_META_CHARS, required=project is not None)
+        _validate_text(kind, "kind", MAX_KIND_CHARS, required=kind is not None)
+        _validate_text(
+            source_agent, "source_agent", MAX_META_CHARS, required=source_agent is not None
+        )
+        _validate_text(
+            source_host, "source_host", MAX_META_CHARS, required=source_host is not None
+        )
+        _validate_text(
+            source_os, "source_os", MAX_META_CHARS, required=source_os is not None
+        )
+        _validate_status(status)
+        effective_status = (
+            status if status is not None else ("all" if include_superseded else "active")
+        )
         normalized_tags = _normalize_tags(tags) if tags is not None else None
         tokens = re.findall(r"\w+", query, re.UNICODE)
         if not tokens:
             return []
         if since is not None:
             since = _normalize_since(since)
+        filters = ListFilters(
+            status=effective_status,
+            tags=normalized_tags,
+            since=since,
+            project=project,
+            kind=kind,
+            source_agent=source_agent,
+            source_host=source_host,
+            source_os=source_os,
+        )
+        entry_clauses, entry_params = _filter_clauses(filters)
+        has_extra_filter = any(
+            v is not None
+            for v in (
+                filters.project,
+                filters.kind,
+                filters.source_agent,
+                filters.source_host,
+                filters.source_os,
+                filters.since,
+            )
+        ) or bool(filters.tags)
         with self._lock:
             if not self.db.execute("SELECT 1 FROM entries LIMIT 1").fetchone():
                 return []  # empty store: don't wake the embedder for nothing
         # Embed outside the lock (see remember).
         qvec = self._embed_checked(query)
-        pool = max(50, limit * 4)
-        entry_clauses: list[str] = []
-        entry_params: list = []
-        if not include_superseded:
-            entry_clauses.append("e.status = 'active'")
-        if project is not None:
-            entry_clauses.append("e.project = ?")
-            entry_params.append(project)
-        if normalized_tags:
-            tag_ph = ",".join("?" for _ in normalized_tags)
-            entry_clauses.append(
-                f"EXISTS (SELECT 1 FROM json_each(e.tags) WHERE value IN ({tag_ph}))"
-            )
-            entry_params.extend(normalized_tags)
-        if since is not None:
-            entry_clauses.append("e.created_at >= ?")
-            entry_params.append(since)
+        # sqlite-vec rejects k > 4096; larger offsets just slice past the pool to [].
+        # shortcut: pool-capped depth — a short page may hide deeper matches past the
+        # candidate pool; the client treats a short page as end-of-results.
+        pool = min(4096, max(50, (offset + limit) * 4))
         with self._lock:
             scores: dict[int, float] = {}
-            if include_superseded:
-                knn_sql = (
-                    "SELECT entry_id FROM vec_entries "
-                    "WHERE embedding MATCH ? AND k = ?"
-                )
-            else:
-                knn_sql = (
-                    "SELECT entry_id FROM vec_entries "
-                    "WHERE embedding MATCH ? AND k = ? AND status = 'active'"
-                )
+            knn_sql = "SELECT entry_id FROM vec_entries WHERE embedding MATCH ? AND k = ?"
             knn_params: list = [_pack_vec(qvec), pool]
-            if project is not None or normalized_tags or since is not None:
+            if effective_status != "all":
+                knn_sql += " AND status = ?"
+                knn_params.append(effective_status)
+            if has_extra_filter:
                 knn_sql += (
                     " AND entry_id IN (SELECT e.id FROM entries e WHERE "
                     + " AND ".join(entry_clauses)
@@ -1170,41 +1299,56 @@ class Store:
             ).fetchall()
             for rank, (entry_id,) in enumerate(rows, 1):
                 scores[entry_id] = scores.get(entry_id, 0.0) + 1.0 / (RRF_K + rank)
-            return self._hydrate(
-                scores, limit, normalized_tags, include_superseded, since, project
-            )
+            return self._hydrate(scores, limit, filters, offset=offset)
 
     def _hydrate(
         self,
         scores: dict,
         limit: int,
-        tags,
-        include_superseded: bool,
-        since,
-        project: str | None = None,
+        filters: ListFilters,
+        *,
+        offset: int = 0,
     ):
         if not scores:
             return []
         placeholders = ",".join("?" for _ in scores)
-        status_clause = "" if include_superseded else "AND status = 'active'"
+        params: list = list(scores)
+        status_clause = ""
+        if filters.status not in (None, "all"):
+            status_clause = "AND status = ?"
+            params.append(filters.status)
         rows = self.db.execute(
             f"SELECT {_ENTRY_COLS}"
             f" FROM entries WHERE id IN ({placeholders}) {status_clause}",
-            list(scores),
+            params,
         ).fetchall()
-        wanted_tags = set(tags) if tags else None
+        wanted_tags = set(filters.tags) if filters.tags else None
         results = []
         for row in rows:
             entry = _row_to_entry(row, score=scores[row[0]])
-            if project is not None and entry["project"] != project:
+            if filters.project is not None and entry["project"] != filters.project:
+                continue
+            if filters.kind is not None and entry["kind"] != filters.kind:
+                continue
+            if (
+                filters.source_agent is not None
+                and entry["source_agent"] != filters.source_agent
+            ):
+                continue
+            if (
+                filters.source_host is not None
+                and entry["source_host"] != filters.source_host
+            ):
+                continue
+            if filters.source_os is not None and entry["source_os"] != filters.source_os:
                 continue
             if wanted_tags and not (wanted_tags & set(entry["tags"])):
                 continue
-            if since and entry["created_at"] < since:
+            if filters.since and entry["created_at"] < filters.since:
                 continue
             results.append(entry)
         results.sort(key=lambda r: (-r["score"], r["id"]))
-        return results[:limit]
+        return results[offset : offset + limit]
 
     def get(self, entry_id: int, *, include_chain: bool = False) -> dict | None:
         if not isinstance(entry_id, int) or isinstance(entry_id, bool):
@@ -1240,11 +1384,14 @@ class Store:
             entry["chain"] = [_row_to_entry(r) for r in rows]
             return entry
 
-    def list_entries(
+    def _prepare_list_query(
         self,
         *,
         limit: int = 20,
         cursor: tuple[str, int] | None = None,
+        offset: int = 0,
+        sort: str = "created_desc",
+        q: str | None = None,
         kind: str | None = None,
         tags=None,
         since=None,
@@ -1253,10 +1400,26 @@ class Store:
         source_os: str | None = None,
         project: str | None = None,
         status: str | None = "active",
-    ) -> list[dict]:
+    ):
         if not isinstance(limit, int) or isinstance(limit, bool):
             raise ValueError("limit must be an integer")
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise ValueError("offset must be a non-negative integer")
+        if not isinstance(sort, str) or (sort not in _LIST_SORTS and sort != "relevance"):
+            allowed = ", ".join([*_LIST_SORTS.keys(), "relevance"])
+            raise ValueError(f"sort must be one of: {allowed} (got {sort!r})")
+        if q is not None:
+            _validate_text(q, "q", MAX_QUERY_CHARS)
+        q_trimmed = q.strip() if q is not None else ""
+        if sort == "relevance" and not q_trimmed:
+            raise ValueError("sort='relevance' requires a non-empty query 'q'")
         if cursor is not None:
+            if offset != 0:
+                raise ValueError("cursor cannot be combined with offset")
+            if sort != "created_desc":
+                raise ValueError("cursor cannot be combined with non-default sort")
+            if q_trimmed:
+                raise ValueError("cursor cannot be combined with query 'q'")
             if (
                 not isinstance(cursor, tuple)
                 or len(cursor) != 2
@@ -1268,7 +1431,9 @@ class Store:
             try:
                 datetime.fromisoformat(cursor[0])
             except (TypeError, ValueError):
-                raise ValueError(f"cursor created_at must be an ISO-8601 datetime (got {cursor[0]!r})")
+                raise ValueError(
+                    f"cursor created_at must be an ISO-8601 datetime (got {cursor[0]!r})"
+                )
         limit = max(1, min(100, limit))
         _validate_text(kind, "kind", MAX_KIND_CHARS, required=kind is not None)
         _validate_text(
@@ -1286,102 +1451,219 @@ class Store:
         normalized_tags = _normalize_tags(tags) if tags is not None else None
         if since is not None:
             since = _normalize_since(since)
-        if status not in (None, "all", "active", "superseded", "rejected"):
-            raise ValueError(
-                f"status must be 'active', 'superseded', 'rejected', or 'all' (got {status!r})"
-            )
-        clauses: list[str] = []
-        params: list = []
-        if status not in (None, "all"):
-            clauses.append("status = ?")
-            params.append(status)
-        if kind is not None:
-            clauses.append("kind = ?")
-            params.append(kind)
-        if source_agent is not None:
-            clauses.append("source_agent = ?")
-            params.append(source_agent)
-        if source_host is not None:
-            clauses.append("source_host = ?")
-            params.append(source_host)
-        if source_os is not None:
-            clauses.append("source_os = ?")
-            params.append(source_os)
-        if project is not None:
-            clauses.append("project = ?")
-            params.append(project)
-        if since is not None:
-            clauses.append("created_at >= ?")
-            params.append(since)
-        if normalized_tags:
-            tag_ph = ",".join("?" for _ in normalized_tags)
-            clauses.append(
-                f"EXISTS (SELECT 1 FROM json_each(tags) WHERE value IN ({tag_ph}))"
-            )
-            params.extend(normalized_tags)
-        if cursor is not None:
+        _validate_status(status)
+        filters = ListFilters(
+            status=status,
+            tags=normalized_tags,
+            since=since,
+            project=project,
+            kind=kind,
+            source_agent=source_agent,
+            source_host=source_host,
+            source_os=source_os,
+        )
+        from_sql = "entries e"
+        base_clauses: list[str] = []
+        base_params: list = []
+        if q_trimmed:
+            tokens = re.findall(r"\w+", q_trimmed, re.UNICODE)
+            if not tokens:
+                return None  # punctuation-only query safely matches nothing
+            from_sql = "entries e JOIN fts_entries ON fts_entries.rowid = e.id"
+            base_clauses.append("fts_entries MATCH ?")
+            base_params.append(" AND ".join(f'"{t}"*' for t in tokens))
+        filter_clauses, filter_params = _filter_clauses(filters)
+        base_clauses.extend(filter_clauses)
+        base_params.extend(filter_params)
+        order_sql = (
+            "bm25(fts_entries, 2.0, 1.0) ASC, e.id DESC"
+            if sort == "relevance"
+            else _LIST_SORTS[sort]
+        )
+        return ListQuery(
+            from_sql=from_sql,
+            clauses=base_clauses,
+            params=base_params,
+            order_sql=order_sql,
+            limit=limit,
+            cursor=cursor,
+            offset=offset,
+        )
+
+    def list_entries(
+        self,
+        *,
+        limit: int = 20,
+        cursor: tuple[str, int] | None = None,
+        offset: int = 0,
+        sort: str = "created_desc",
+        q: str | None = None,
+        kind: str | None = None,
+        tags=None,
+        since=None,
+        source_agent: str | None = None,
+        source_host: str | None = None,
+        source_os: str | None = None,
+        project: str | None = None,
+        status: str | None = "active",
+    ) -> list[dict]:
+        rows, _total = self.list_entries_page(
+            limit=limit,
+            cursor=cursor,
+            offset=offset,
+            sort=sort,
+            q=q,
+            kind=kind,
+            tags=tags,
+            since=since,
+            source_agent=source_agent,
+            source_host=source_host,
+            source_os=source_os,
+            project=project,
+            status=status,
+        )
+        return rows
+
+    def list_entries_page(
+        self,
+        *,
+        limit: int = 20,
+        cursor: tuple[str, int] | None = None,
+        offset: int = 0,
+        sort: str = "created_desc",
+        q: str | None = None,
+        kind: str | None = None,
+        tags=None,
+        since=None,
+        source_agent: str | None = None,
+        source_host: str | None = None,
+        source_os: str | None = None,
+        project: str | None = None,
+        status: str | None = "active",
+    ) -> tuple[list[dict], int]:
+        query = self._prepare_list_query(
+            limit=limit,
+            cursor=cursor,
+            offset=offset,
+            sort=sort,
+            q=q,
+            kind=kind,
+            tags=tags,
+            since=since,
+            source_agent=source_agent,
+            source_host=source_host,
+            source_os=source_os,
+            project=project,
+            status=status,
+        )
+        if query is None:
+            return ([], 0)
+        count_sql = f"SELECT COUNT(*) FROM {query.from_sql}"
+        if query.clauses:
+            count_sql += " WHERE " + " AND ".join(query.clauses)
+        clauses = list(query.clauses)
+        params = list(query.params)
+        if query.cursor is not None:
             # Keyset cursor: rows strictly older than the last row of the previous page.
-            clauses.append("(created_at < ? OR (created_at = ? AND id < ?))")
-            params.extend([cursor[0], cursor[0], cursor[1]])
-        sql = f"SELECT {_ENTRY_COLS} FROM entries"
+            clauses.append("(e.created_at < ? OR (e.created_at = ? AND e.id < ?))")
+            params.extend([query.cursor[0], query.cursor[0], query.cursor[1]])
+        sql = f"SELECT {_ENTRY_COLS_E} FROM {query.from_sql}"
         if clauses:
             sql += " WHERE " + " AND ".join(clauses)
-        sql += " ORDER BY created_at DESC, id DESC LIMIT ?"
-        params.append(limit)
+        sql += f" ORDER BY {query.order_sql} LIMIT ?"
+        params.append(query.limit)
+        if query.offset:
+            sql += " OFFSET ?"
+            params.append(query.offset)
         with self._lock:
+            total = self.db.execute(count_sql, query.params).fetchone()[0]
             rows = self.db.execute(sql, params).fetchall()
-            return [_row_to_entry(r) for r in rows]
+            return ([_row_to_entry(r) for r in rows], total)
 
-    def stats(self) -> dict:
-        with self._lock:
-            total = self.db.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
-            by_status = dict(
-                self.db.execute(
-                    "SELECT status, COUNT(*) FROM entries GROUP BY status ORDER BY status"
-                ).fetchall()
-            )
-            by_kind = dict(
-                self.db.execute(
-                    "SELECT kind, COUNT(*) FROM entries GROUP BY kind ORDER BY kind"
-                ).fetchall()
-            )
-            by_agent = dict(
-                self.db.execute(
-                    "SELECT COALESCE(source_agent, 'unknown'), COUNT(*) "
-                    "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
-                ).fetchall()
-            )
-            by_host = dict(
-                self.db.execute(
-                    "SELECT COALESCE(source_host, 'unknown'), COUNT(*) "
-                    "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
-                ).fetchall()
-            )
-            by_os = dict(
-                self.db.execute(
-                    "SELECT COALESCE(source_os, 'unknown'), COUNT(*) "
-                    "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
-                ).fetchall()
-            )
-            by_project = dict(
-                self.db.execute(
-                    "SELECT COALESCE(project, 'none'), COUNT(*) "
-                    "FROM entries GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
-                ).fetchall()
-            )
-            tag_rows = self.db.execute(
-                "SELECT j.value, COUNT(*) AS cnt FROM entries e, json_each(e.tags) j "
-                "WHERE e.status = 'active' GROUP BY j.value ORDER BY cnt DESC, j.value ASC LIMIT 20"
+    def _counts_summary(self) -> tuple[int, dict[str, int]]:
+        total = self.db.execute("SELECT COUNT(*) FROM entries").fetchone()[0]
+        by_status = dict(
+            self.db.execute(
+                "SELECT status, COUNT(*) FROM entries GROUP BY status ORDER BY status"
             ).fetchall()
+        )
+        return total, by_status
+
+    def _group_counts(self, expr: str, *, exclude_empty: bool = False) -> list[tuple]:
+        where = ""
+        if exclude_empty:
+            where = f" WHERE {expr} IS NOT NULL AND {expr} != ''"
+        return self.db.execute(
+            f"SELECT {expr}, COUNT(*) FROM entries{where}"
+            " GROUP BY 1 ORDER BY 2 DESC, 1 ASC"
+        ).fetchall()
+
+    def _tag_counts(
+        self, *, active_only: bool = False, limit: int | None = None
+    ) -> list[tuple]:
+        sql = "SELECT j.value, COUNT(*) AS cnt FROM entries e, json_each(e.tags) j"
+        if active_only:
+            sql += " WHERE e.status = 'active'"
+        sql += " GROUP BY j.value ORDER BY cnt DESC, j.value ASC"
+        params: list = []
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(limit)
+        return self.db.execute(sql, params).fetchall()
+
+    def facets(self) -> dict:
+        """Return exact non-null filter values and counts for UI dropdowns."""
+        with self._lock:
+            total, by_status = self._counts_summary()
             return {
                 "total": total,
                 "by_status": by_status,
-                "by_kind": by_kind,
-                "by_agent": by_agent,
-                "by_host": by_host,
-                "by_os": by_os,
-                "by_project": by_project,
-                "top_tags": [{"tag": t, "count": c} for t, c in tag_rows],
+                "kinds": [
+                    {"value": v, "count": c}
+                    for v, c in self._group_counts("kind", exclude_empty=True)
+                ],
+                "projects": [
+                    {"value": v, "count": c}
+                    for v, c in self._group_counts("project", exclude_empty=True)
+                ],
+                "agents": [
+                    {"value": v, "count": c}
+                    for v, c in self._group_counts("source_agent", exclude_empty=True)
+                ],
+                "hosts": [
+                    {"value": v, "count": c}
+                    for v, c in self._group_counts("source_host", exclude_empty=True)
+                ],
+                "os": [
+                    {"value": v, "count": c}
+                    for v, c in self._group_counts("source_os", exclude_empty=True)
+                ],
+                "tags": [
+                    {"value": t, "count": c} for t, c in self._tag_counts()
+                ],
+            }
+
+    def stats(self) -> dict:
+        with self._lock:
+            total, by_status = self._counts_summary()
+            return {
+                "total": total,
+                "by_status": by_status,
+                "by_kind": dict(sorted(self._group_counts("kind"))),
+                "by_agent": dict(
+                    self._group_counts("COALESCE(source_agent, 'unknown')")
+                ),
+                "by_host": dict(
+                    self._group_counts("COALESCE(source_host, 'unknown')")
+                ),
+                "by_os": dict(self._group_counts("COALESCE(source_os, 'unknown')")),
+                "by_project": dict(
+                    self._group_counts("COALESCE(project, 'none')")
+                ),
+                "top_tags": [
+                    {"tag": t, "count": c}
+                    for t, c in self._tag_counts(active_only=True, limit=20)
+                ],
             }
 
     def backup(self, dest_path: str | Path) -> int:

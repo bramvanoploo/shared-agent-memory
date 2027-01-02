@@ -98,6 +98,58 @@ def test_rest_dim_mismatch_is_503_not_500(tmp_path):
         broken.close()
 
 
+def test_recall_embedder_down_and_dim_mismatch_503(tmp_path):
+    from memstore.embed import EmbedderClient
+    from memstore.service import create_app
+    from memstore.store import Store
+
+    # Seed one entry: recall skips the embedder entirely on an empty store.
+    s = Store(tmp_path / "rdown.db", lambda t: [0.1] * 8, dim=8)
+    try:
+        s.remember("seed entry.")
+        s.embed = EmbedderClient("http://127.0.0.1:1").embed_one
+        r = TestClient(create_app(s), base_url="http://localhost").post(
+            "/api/recall", json={"query": "anything"}
+        )
+        assert r.status_code == 503
+
+        s.embed = lambda t: [0.1, 0.2]
+        r = TestClient(create_app(s), base_url="http://localhost").post(
+            "/api/recall", json={"query": "anything"}
+        )
+        assert r.status_code == 503
+    finally:
+        s.close()
+
+
+def test_revise_embedder_down_and_dim_mismatch_503(tmp_path):
+    from memstore.embed import EmbedderClient
+    from memstore.service import create_app
+    from memstore.store import Store
+
+    s = Store(tmp_path / "rv.db", lambda t: [0.1] * 8, dim=8)
+    try:
+        eid = s.remember("revise me.")["id"]
+        s.embed = EmbedderClient("http://127.0.0.1:1").embed_one
+        r = TestClient(create_app(s), base_url="http://localhost").post(
+            "/api/revise", json={"id": eid, "claim": "revise me no more."}
+        )
+        assert r.status_code == 503
+
+        s.embed = lambda t: [0.1, 0.2]
+        r = TestClient(create_app(s), base_url="http://localhost").post(
+            "/api/revise", json={"id": eid, "claim": "revise me no more."}
+        )
+        assert r.status_code == 503
+    finally:
+        s.close()
+
+
+def test_list_status_must_be_string(app):
+    r = TestClient(app, base_url="http://localhost").post("/api/list", json={"status": 123})
+    assert r.status_code == 400
+
+
 def test_rest_body_size_cap(app):
     # 1 MiB + 1 byte body must be rejected before parsing.
     r = TestClient(app, base_url="http://localhost").post(
@@ -604,7 +656,13 @@ def test_mcp_authenticated_full_tool_lifecycle(store, monkeypatch):
                     await session.initialize()
                     r1 = await session.call_tool(
                         "remember",
-                        {"claim": "MCP alpha lifecycle.", "tags": ["alpha"], "source_agent": "pi"},
+                        {
+                            "claim": "MCP alpha lifecycle.",
+                            "tags": ["alpha"],
+                            "source_agent": "pi",
+                            "rationale": "mcp keeps rationale",
+                            "project": "mcp-proj",
+                        },
                     )
                     id1 = json.loads(r1.content[0].text)["id"]
                     r2 = await session.call_tool(
@@ -623,6 +681,13 @@ def test_mcp_authenticated_full_tool_lifecycle(store, monkeypatch):
                         ).content[0].text
                     )
                     assert rev["created"] is False and rev["status"] == "rejected"
+                    # MCP omitted rationale/project/source_agent must not clear them.
+                    kept = json.loads(
+                        (await session.call_tool("get", {"id": id1})).content[0].text
+                    )
+                    assert kept["rationale"] == "mcp keeps rationale"
+                    assert kept["project"] == "mcp-proj"
+                    assert kept["source_agent"] == "pi"
 
                     # Recall filters: default active only, include_superseded, tags, since.
                     active = json.loads(

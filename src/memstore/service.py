@@ -11,6 +11,7 @@ import os
 import sqlite3
 import tempfile
 import tomllib
+from pathlib import Path
 
 import uvicorn
 from mcp.server import MCPServer
@@ -27,7 +28,7 @@ from starlette.responses import JSONResponse, FileResponse, Response
 from starlette.routing import Route
 
 from memstore.embed import EmbedderClient, EmbedderError, build_store
-from memstore.store import EmbeddingDimensionError, Store
+from memstore.store import _UNSET, EmbeddingDimensionError, Store
 
 _INSTRUCTIONS = (
     "Shared memory across agents (OpenCode, pi, Antigravity). "
@@ -49,6 +50,47 @@ _DEFAULT_ALLOWED_HOSTS = [
     "[::1]",
     "[::1]:*",
 ]
+
+_WEB_DIR = Path(__file__).resolve().parent / "web"
+_PUBLIC_UI_FILES = {
+    "/": ("index.html", "text/html; charset=utf-8"),
+    "/theme-bootstrap.js": ("theme-bootstrap.js", "text/javascript; charset=utf-8"),
+    "/splash-wave-grid.js": ("splash-wave-grid.js", "text/javascript; charset=utf-8"),
+    "/favicon.svg": ("favicon.svg", "image/svg+xml"),
+}
+_ASSET_MEDIA_TYPES = {
+    ".js": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".ico": "image/x-icon",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".woff2": "font/woff2",
+}
+_UI_SECURITY_HEADERS = {
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        "worker-src 'self'; img-src 'self' data:; connect-src 'self'; "
+        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+    ),
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+    "Permissions-Policy": "camera=(), geolocation=(), microphone=()",
+}
+
+
+def _is_public_ui_request(method: str, path: str) -> bool:
+    if method not in ("GET", "HEAD"):
+        return False
+    if path in _PUBLIC_UI_FILES:
+        return True
+    if path.startswith("/assets/"):
+        rel = path[len("/assets/") :]
+        return bool(rel) and ".." not in rel.split("/")
+    return False
 
 
 def _load_config() -> dict:
@@ -113,24 +155,28 @@ class _TransportSecurity:
 
 class _ApiKey:
     """Optional bearer-token auth. When MEMORY_API_KEY is set, every request
-    except /health (which container healthchecks poll) must carry
-    `Authorization: Bearer <key>`; anything else gets a 401."""
+    must carry `Authorization: Bearer <key>` except /health (polled by
+    container healthchecks) and public UI GET/HEAD requests
+    (`_is_public_ui_request`); anything else gets a 401."""
 
     def __init__(self, app, api_key: str):
         self.app = app
         self.expected = ("Bearer " + api_key).encode()
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http" and scope["path"] != "/health":
-            auth = next(
-                (v for k, v in scope["headers"] if k.lower() == b"authorization"),
-                b"",
-            )
-            if not hmac.compare_digest(auth, self.expected):
-                await JSONResponse({"error": "unauthorized"}, status_code=401)(
-                    scope, receive, send
+        if scope["type"] == "http":
+            path = scope["path"]
+            method = scope.get("method", "")
+            if path != "/health" and not _is_public_ui_request(method, path):
+                auth = next(
+                    (v for k, v in scope["headers"] if k.lower() == b"authorization"),
+                    b"",
                 )
-                return
+                if not hmac.compare_digest(auth, self.expected):
+                    await JSONResponse({"error": "unauthorized"}, status_code=401)(
+                        scope, receive, send
+                    )
+                    return
         await self.app(scope, receive, send)
 
 
@@ -330,11 +376,11 @@ def build_mcp(server: MCPServer, store: Store) -> None:
             store.revise,
             id,
             claim=claim,
-            rationale=rationale,
+            rationale=_UNSET if rationale is None else rationale,
             tags=tags,
             status=status,
             source_session=source_session,
-            project=project,
+            project=_UNSET if project is None else project,
             **prov,
         )
 
@@ -402,8 +448,10 @@ def _req_str(body: dict, key: str) -> str:
     return v
 
 
-def _opt_str(body: dict, key: str) -> str | None:
-    v = body.get(key)
+def _opt_str(body: dict, key: str, default=None):
+    if key not in body:
+        return default
+    v = body[key]
     if v is None:
         return None
     if not isinstance(v, str):
@@ -468,9 +516,12 @@ def create_app(
             raise _BadRequest("request body must be a JSON object")
         return body
 
+    # Optional bearer-token auth (env var only — never in the TOML config).
+    api_key = os.environ.get("MEMORY_API_KEY", "")
+
     async def health(request: Request) -> Response:
         count = await run_in_threadpool(store.count)
-        return JSONResponse({"ok": True, "entries": count})
+        return JSONResponse({"ok": True, "entries": count, "auth_required": bool(api_key)})
 
     async def api_remember(request: Request) -> Response:
         try:
@@ -524,14 +575,26 @@ def create_app(
             limit = body.get("limit", 8)
             if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
                 raise _BadRequest("limit must be an integer between 1 and 100")
+            offset = body.get("offset", 0)
+            if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+                raise _BadRequest("offset must be a non-negative integer")
+            status = body.get("status")
+            if status is not None and not isinstance(status, str):
+                raise _BadRequest("status must be a string")
             results = await run_in_threadpool(
                 store.recall,
                 query,
                 limit=limit,
+                offset=offset,
                 tags=_opt_tags(body, "tags"),
                 include_superseded=_opt_bool(body, "include_superseded"),
                 since=_opt_str(body, "since"),
                 project=_opt_str(body, "project"),
+                kind=_opt_str(body, "kind"),
+                source_agent=_opt_str(body, "source_agent"),
+                source_host=_opt_str(body, "source_host"),
+                source_os=_opt_str(body, "source_os"),
+                status=status,
             )
         except _BadRequest as e:
             return _bad(e.msg)
@@ -539,7 +602,7 @@ def create_app(
             return JSONResponse({"error": "embedder unavailable"}, status_code=503)
         except EmbeddingDimensionError:
             return JSONResponse({"error": "embedding dimension mismatch"}, status_code=503)
-        except ValueError as e:  # e.g. invalid `since`
+        except ValueError as e:  # e.g. invalid `since` or `status`
             return _bad(str(e))
         except Exception:  # noqa: BLE001
             return JSONResponse({"error": "internal"}, status_code=500)
@@ -556,15 +619,21 @@ def create_app(
                 source_os=_opt_str(body, "source_os"),
                 source_os_version=_opt_str(body, "source_os_version"),
             )
+            rationale = _opt_str(body, "rationale", default=_UNSET)
+            if rationale is not _UNSET and (rationale is None or not rationale.strip()):
+                rationale = None
+            project = _opt_str(body, "project", default=_UNSET)
+            if project is not _UNSET and (project is None or not project.strip()):
+                project = None
             result = await run_in_threadpool(
                 store.revise,
                 entry_id,
                 claim=_opt_str(body, "claim"),
-                rationale=_opt_str(body, "rationale"),
+                rationale=rationale,
                 tags=_opt_tags(body, "tags"),
                 status=_opt_str(body, "status"),
                 source_session=_opt_str(body, "source_session"),
-                project=_opt_str(body, "project"),
+                project=project,
                 **prov,
             )
         except _BadRequest as e:
@@ -628,23 +697,45 @@ def create_app(
             limit = body.get("limit", 20)
             if not isinstance(limit, int) or isinstance(limit, bool) or not 1 <= limit <= 100:
                 raise _BadRequest("limit must be an integer between 1 and 100")
+            offset = body.get("offset", 0)
+            if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+                raise _BadRequest("offset must be a non-negative integer")
+            sort = body.get("sort", "created_desc")
+            if not isinstance(sort, str):
+                raise _BadRequest("sort must be a string")
+            q = _opt_str(body, "q")
             status = body.get("status", "active")
             if status is not None and not isinstance(status, str):
                 raise _BadRequest("status must be a string")
-            payload = await run_in_threadpool(
-                _list_with_cursor,
-                store,
-                limit=limit,
-                cursor=body.get("cursor"),
-                kind=_opt_str(body, "kind"),
-                tags=_opt_tags(body, "tags"),
-                since=_opt_str(body, "since"),
-                source_agent=_opt_str(body, "source_agent"),
-                source_host=_opt_str(body, "source_host"),
-                source_os=_opt_str(body, "source_os"),
-                project=_opt_str(body, "project"),
-                status=status,
-            )
+            cursor = _cursor_tuple(body.get("cursor"))
+
+            def _fetch_list_page():
+                return store.list_entries_page(
+                    limit=limit,
+                    cursor=cursor,
+                    offset=offset,
+                    sort=sort,
+                    q=q,
+                    kind=_opt_str(body, "kind"),
+                    tags=_opt_tags(body, "tags"),
+                    since=_opt_str(body, "since"),
+                    source_agent=_opt_str(body, "source_agent"),
+                    source_host=_opt_str(body, "source_host"),
+                    source_os=_opt_str(body, "source_os"),
+                    project=_opt_str(body, "project"),
+                    status=status,
+                )
+
+            rows, total = await run_in_threadpool(_fetch_list_page)
+            next_cursor = None
+            if (
+                offset == 0
+                and sort == "created_desc"
+                and not (q and q.strip())
+                and len(rows) == limit
+            ):
+                next_cursor = {"created_at": rows[-1]["created_at"], "id": rows[-1]["id"]}
+            payload = {"results": rows, "next_cursor": next_cursor, "total": total}
         except _BadRequest as e:
             return _bad(e.msg)
         except ValueError as e:
@@ -652,6 +743,61 @@ def create_app(
         except Exception:  # noqa: BLE001
             return JSONResponse({"error": "internal"}, status_code=500)
         return JSONResponse(payload)
+
+    async def api_facets(request: Request) -> Response:
+        try:
+            data = await run_in_threadpool(store.facets)
+        except Exception:  # noqa: BLE001
+            return JSONResponse({"error": "internal"}, status_code=500)
+        return JSONResponse(data)
+
+    def _serve_ui_file(path: Path, media_type: str, cache_control: str, request: Request) -> Response:
+        try:
+            content = path.read_bytes()
+        except OSError:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        headers = {
+            **_UI_SECURITY_HEADERS,
+            "Cache-Control": cache_control,
+            "Content-Length": str(len(content)),
+        }
+        body = b"" if request.method == "HEAD" else content
+        return Response(body, media_type=media_type, headers=headers)
+
+    async def ui_public(request: Request) -> Response:
+        entry = _PUBLIC_UI_FILES.get(request.url.path)
+        if entry is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        filename, media_type = entry
+        target = _WEB_DIR / filename
+        if not target.is_file():
+            if filename == "index.html":
+                return JSONResponse(
+                    {"error": "web UI not built; run pnpm --dir web build"},
+                    status_code=503,
+                )
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return await run_in_threadpool(_serve_ui_file, target, media_type, "no-cache", request)
+
+    async def ui_asset(request: Request) -> Response:
+        rel = request.path_params["asset_path"]
+        assets_root = (_WEB_DIR / "assets").resolve()
+        try:
+            target = (assets_root / rel).resolve()
+        except (OSError, ValueError):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if not target.is_relative_to(assets_root) or not target.is_file():
+            return JSONResponse({"error": "not found"}, status_code=404)
+        media_type = _ASSET_MEDIA_TYPES.get(target.suffix.lower())
+        if media_type is None:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return await run_in_threadpool(
+            _serve_ui_file,
+            target,
+            media_type,
+            "public, max-age=31536000, immutable",
+            request,
+        )
 
     async def api_stats(request: Request) -> Response:
         try:
@@ -686,12 +832,24 @@ def create_app(
 
     # Attach REST routes to the MCP app's own router: mounting it would skip
     # its lifespan (the session manager's task group), breaking /mcp.
+    effective_hosts = allowed_hosts or _DEFAULT_ALLOWED_HOSTS
+    allowed_origins = [
+        f"{scheme}://{host}"
+        for host in effective_hosts
+        for scheme in ("http", "https")
+    ]
     settings = TransportSecuritySettings(
-        allowed_hosts=allowed_hosts or _DEFAULT_ALLOWED_HOSTS
+        allowed_hosts=effective_hosts,
+        allowed_origins=allowed_origins,
     )
     app = mcp_server.streamable_http_app(transport_security=settings)
     app.router.routes.extend(
         [
+            *(
+                Route(path, ui_public, methods=["GET", "HEAD"])
+                for path in _PUBLIC_UI_FILES
+            ),
+            Route("/assets/{asset_path:path}", ui_asset, methods=["GET", "HEAD"]),
             Route("/health", health, methods=["GET"]),
             Route("/api/remember", api_remember, methods=["POST"]),
             Route("/api/recall", api_recall, methods=["POST"]),
@@ -699,6 +857,7 @@ def create_app(
             Route("/api/forget", api_forget, methods=["POST"]),
             Route("/api/entry/{entry_id:int}", api_get, methods=["GET"]),
             Route("/api/list", api_list, methods=["POST"]),
+            Route("/api/facets", api_facets, methods=["GET"]),
             Route("/api/stats", api_stats, methods=["GET"]),
             Route("/api/export", api_export, methods=["GET"]),
             Route("/api/backup", api_backup, methods=["GET"]),
@@ -707,8 +866,6 @@ def create_app(
     # The SDK only applies transport security inside /mcp; wrap the whole app
     # so /api/* and /health get the same Host/Origin/Content-Type checks.
     app = _TransportSecurity(app, TransportSecurityMiddleware(settings))
-    # Optional bearer-token auth (env var only — never in the TOML config).
-    api_key = os.environ.get("MEMORY_API_KEY", "")
     if api_key:
         app = _ApiKey(app, api_key)
     return app

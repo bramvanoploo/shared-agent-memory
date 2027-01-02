@@ -46,8 +46,9 @@ The six MCP tools are `remember`, `recall`, `revise`, `forget`, `get`, and
 - **`revise`** — edit an entry. Changing `claim` or `rationale` creates a
   successor (old entry becomes `superseded`); `status`/`tags`/`project`-only
   edits update in place. Accepts `project`, `source_agent`, `source_session`,
-  `source_host`, `source_os`, and `source_os_version` (omitted `project`
-  inherits the existing entry's project).
+  `source_host`, `source_os`, and `source_os_version` (omitted or `null`
+  `project` inherits the existing entry's project; omitted or `null` fields
+  are unchanged).
 - **`forget`** — permanently delete an entry by `id`.
 - **`get`** — fetch a single entry by `id` without calling the embedder; pass
   `include_chain=true` to include the full supersession history chain.
@@ -95,22 +96,52 @@ Tools: `remember`, `recall`, `revise`, `forget`, `get`, `list`.
 ## REST
 
 ```
+GET  /                     → Web UI (Svelte 5 bundle; prompts for MEMORY_API_KEY only when set)
+GET  /theme-bootstrap.js   → Pre-paint theme bootstrap script
+GET  /splash-wave-grid.js  → Interactive WaveGrid background renderer / Web Worker
+GET  /favicon.svg          → Web UI icon
+GET  /assets/{path}        → Immutable hashed Vite UI assets (.js, .css, .svg, .ico, .png, .webp, .woff2)
 POST /api/remember         {claim, kind?, rationale?, project?, source_agent?, source_session?,
                             source_host?, source_os?, source_os_version?,
                             supersedes_id?, tags?}
                            → {id, status, deduplicated, similar?}
-POST /api/recall           {query, limit?, project?, tags?, since?, include_superseded?}
+POST /api/recall           {query, limit?, offset?, project?, kind?, tags?, since?,
+                            source_agent?, source_host?, source_os?, status?,
+                            include_superseded?} → {results}
 POST /api/revise           {id, claim?, rationale?, project?, tags?, status?, source_agent?,
                             source_session?, source_host?, source_os?, source_os_version?}
 POST /api/forget           {id}
 GET  /api/entry/{id}       (?chain=1 to include supersession chain)
-POST /api/list             {limit?, cursor? {created_at, id}, kind?, project?, tags?, since?, source_agent?,
-                            source_host?, source_os?, status?}  → {results, next_cursor?}
+POST /api/list             {limit?, cursor? {created_at, id}, offset?, sort?, q?, kind?, project?,
+                            tags?, since?, source_agent?, source_host?, source_os?, status?}
+                           → {results, next_cursor?, total}
+GET  /api/facets           → {total, by_status, kinds, projects, agents, hosts, os, tags}
 GET  /api/stats            → {total, by_status, by_kind, by_agent, by_host, by_os, by_project, top_tags}
 GET  /api/export           → Markdown dump of all entries
 GET  /api/backup           → Consistent SQLite snapshot (application/vnd.sqlite3)
-GET  /health
+GET  /health               → {ok, entries, auth_required}
 ```
+
+`POST /api/list` accepts optional `sort` (`created_desc` [default], `created_asc`,
+`updated_desc`, `updated_asc`, `id_desc`, `id_asc`, `kind_asc`, `project_asc`, or
+`relevance` when `q` is provided), `q` (SQLite FTS5 keyword prefix+AND search —
+never calls the embedder), and `offset` (`int >= 0`). `cursor` cannot be combined
+with `offset`, a non-default `sort`, or a non-empty `q`.
+
+`POST /api/recall` accepts `offset` (`int >= 0`, default `0`) to page through
+hybrid results; an offset beyond the ranked candidate pool returns an empty
+`results` list. It returns `{results}` without a `total`, because the candidate
+pool is capped and no exact count exists.
+
+`POST /api/revise` distinguishes omitted from explicitly cleared fields on
+REST only: omitting `rationale` or `project` inherits the existing value, while
+sending `null` (or an empty/whitespace-only string) clears it. `source_agent` is
+updated when supplied; omitted or `null` leaves it unchanged. MCP and CLI keep
+`None`/omitted meaning inherit/unchanged.
+
+`GET /api/facets` returns exact non-null distinct values with counts for each
+filter dimension, including every distinct tag (uncapped), used by the web UI
+dropdowns without colliding with `/api/stats`'s display labels.
 
 `POST /api/remember` and `POST /api/revise` also honor `X-Memory-Agent`,
 `X-Memory-Host`, `X-Memory-OS`, and `X-Memory-OS-Version` headers as fallbacks

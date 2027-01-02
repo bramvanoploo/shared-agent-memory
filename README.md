@@ -42,9 +42,33 @@ SQLite store, served over MCP and a small REST API.
 Under the hood: writes are deduped (with non-blocking near-duplicate hints)
 and embedded (1024-dim vectors via Qwen3-Embedding-0.6B), stored in SQLite;
 recall fuses vector search (sqlite-vec) with weighted FTS5 keyword search over
-both `claim` and `rationale`. The same data is exposed as MCP tools
-(`remember`/`recall`/`revise`/`forget`/`get`/`list`), a REST API (including
-stats and online SQLite backup), and a CLI.
+both `claim` and `rationale`. The same data is exposed through a built-in web
+interface, MCP tools (`remember`/`recall`/`revise`/`forget`/`get`/`list`), a
+REST API (including stats and online SQLite backup), and a CLI.
+
+## Web interface
+
+Open `http://localhost:8787/` to browse, search, filter, sort, inspect revision
+chains, and create, edit, reject, or delete memories with automatic dark/light
+mode and optional `MEMORY_API_KEY` login gating.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="documentation/assets/web-ui-dark.png">
+  <img alt="shared-agent-memory web interface showing search, filter dropdowns, memory list, provenance details, and revision chain" src="documentation/assets/web-ui-light.png">
+</picture>
+
+- **Zero runtime overhead:** compiled Svelte 5 static assets served directly
+  from the existing server (no Node.js at runtime).
+- **Hybrid + keyword search:** hybrid semantic search runs only on explicit
+  submit; browsing, filtering, and keyword-only search stay on SQLite and
+  never wake `memory-embed`. Changing filters while a hybrid query is
+  active falls back to keyword mode until you submit again; changing the
+  sort while hybrid results are displayed just re-sorts the cached results.
+- **Safe editing & optional auth:** client-side Zod validation mirrors backend
+  limits, live banners warn when edits create a new revision, and sign-in /
+  sign-out controls appear only when `MEMORY_API_KEY` is configured.
+
+See [documentation/web-ui.md](documentation/web-ui.md) for the full guide.
 
 ## Quick start
 
@@ -68,8 +92,8 @@ bash download-model.sh ./models
 docker compose up -d
 ```
 
-The service listens on `http://localhost:8787` (MCP at `/mcp`, REST at `/api/*`,
-health at `/health`).
+The service listens on `http://localhost:8787` (web UI at `/`, MCP at
+`/mcp`, REST at `/api/*`, health at `/health`).
 
 Want to build from source instead? Clone the repo and run
 `docker compose up -d --build` — the repo's [compose.yaml](compose.yaml) builds
@@ -268,6 +292,8 @@ set `EMBED_URL` to it, dropping the `memory-embed` service — see
 
 ## Documentation
 
+- [documentation/web-ui.md](documentation/web-ui.md) — built-in web interface,
+  search modes, entry management, theme, and dev build
 - [documentation/configuration.md](documentation/configuration.md) — every
   setting, host allowlist, API key, markdown/JSON mirror, volumes, online backups
 - [documentation/embedder.md](documentation/embedder.md) — model pinning, GPU
@@ -279,7 +305,11 @@ set `EMBED_URL` to it, dropping the `memory-embed` service — see
 
 ```bash
 uv sync
-uv run pytest        # 139 tests
+pnpm --dir web install --frozen-lockfile
+pnpm --dir web build
+pnpm --dir web test      # 27 unit tests
+pnpm --dir web test:e2e  # 9 Playwright E2E tests (Chromium; CI runs them too)
+uv run pytest            # 173 tests
 ```
 
 ## License
